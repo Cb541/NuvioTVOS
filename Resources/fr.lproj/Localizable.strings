@@ -889,6 +889,8 @@
 "settings.source.choose_catalog" = "Choisir un catalogue";
 "settings.source.choose_genre" = "Choisir un genre";
 "settings.source.genre_footnote" = "Un genre restreint le catalogue. Laissez vide pour le prendre en entier.";
+"settings.source.required_genre" = "Un genre est obligatoire pour ce catalogue.";
+"settings.source.missing_genre_options" = "Ce catalogue exige un genre, mais l’extension n’a publié aucune option.";
 "settings.source.whole_catalog" = "Catalogue entier";
 "settings.source.tmdb_source" = "Source TMDB";
 "settings.source.tmdb_footnote" = "Ajoutez d’abord une clé d’API TMDB dans Intégrations — sans elle, cette source ne renvoie rien.";

@@ -909,6 +909,8 @@
 "settings.source.choose_catalog" = "Choose a catalog";
 "settings.source.choose_genre" = "Choose a genre";
 "settings.source.genre_footnote" = "A genre narrows the catalog. Leave it out to take the whole thing.";
+"settings.source.required_genre" = "A genre is required for this catalog.";
+"settings.source.missing_genre_options" = "This catalog requires a genre but the addon did not publish any options.";
 "settings.source.whole_catalog" = "Whole catalog";
 "settings.source.tmdb_source" = "TMDB source";
 "settings.source.tmdb_footnote" = "Add a TMDB API key in Integrations first — without one this source returns nothing.";
