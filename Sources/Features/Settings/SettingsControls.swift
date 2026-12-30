@@ -111,6 +111,50 @@ struct SettingsMultiSelectRow<T: SettingsOption>: View {
     }
 }
 
+/// A title over a horizontal run of toggling chips.
+struct SettingsChipSelectRow: View {
+    @Environment(\.nuvioColors) private var colors
+
+    let title: String
+    var subtitle: String?
+    let chips: [(id: String, label: String)]
+    let isSelected: (String) -> Bool
+    let toggle: (String) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: NuvioTheme.spacing.sm) {
+            VStack(alignment: .leading, spacing: NuvioTheme.spacing.xxs) {
+                Text(title)
+                    .nuvioText(NuvioTextStyles.cardTitle)
+                    .foregroundStyle(colors.textPrimary)
+                if let subtitle {
+                    Text(subtitle)
+                        .nuvioText(NuvioTextStyles.metadata)
+                        .foregroundStyle(colors.textSecondary)
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: NuvioTheme.spacing.sm) {
+                    ForEach(chips, id: \.id) { chip in
+                        NuvioChip(
+                            label: chip.label,
+                            isSelected: isSelected(chip.id),
+                            action: { toggle(chip.id) }
+                        )
+                    }
+                }
+                .padding(.vertical, NuvioTheme.spacing.xs)
+            }
+            .clippedHorizontalScroller()
+        }
+        .padding(.horizontal, NuvioTheme.spacing.lg)
+        .padding(.vertical, NuvioTheme.spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .focusSection()
+    }
+}
+
 /// Reorderable preference list — position drives ranking in the stream sorter.
 struct SettingsPriorityListRow<T: SettingsOption>: View {
     @Environment(\.nuvioColors) private var colors

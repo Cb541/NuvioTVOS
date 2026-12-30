@@ -171,6 +171,8 @@ class PreferenceStore {
         storage[key] as? [String] ?? fallback
     }
 
+    func remove(_ key: String) { persist(key, nil) }
+
     func setStringList(_ key: String, _ value: [String]) { persist(key, value) }
 
     func option<T: SettingsOption>(_ key: String, default fallback: T) -> T {

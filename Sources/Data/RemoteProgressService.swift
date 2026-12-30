@@ -17,6 +17,7 @@ import Observation
 final class RemoteProgressService {
     private(set) var isRefreshing = false
     private(set) var lastRefresh: Date?
+    private(set) var mdbListSyncStatus: String?
     /// Rows adopted from the account on the last pass, so a source change can retract them.
     private(set) var adoptedVideoIds: Set<String> = []
     /// Rows already looked up on TMDB, successfully or not. A title with genuinely no still on
@@ -64,37 +65,55 @@ final class RemoteProgressService {
                 }
             }
         } else if source == .mdblist {
-            guard let token = await MDBListSession.token(settings.tracking) else { return }
-            var previewBudget = 12
-            for item in await MDBListClient.shared.playback(token: token) {
-                guard let entry = Self.progress(from: item) else { continue }
-                if adopt(entry, into: library) { adopted.insert(entry.videoId) }
-                if previewBudget > 0, library.cachedPreview(contentType: entry.contentType, contentId: entry.contentId) == nil {
+            guard let token = await MDBListSession.token(settings.tracking) else {
+                mdbListSyncStatus = "MDBList sign-in needs to be refreshed."
+                return
+            }
+            mdbListSyncStatus = "Syncing watched history and progress…"
+            do {
+                async let remotePlayback = MDBListClient.shared.fetchPlayback(token: token)
+                async let remoteHistory = MDBListClient.shared.fetchWatchedHistory(token: token)
+                let (playback, history) = try await (remotePlayback, remoteHistory)
+                guard !Task.isCancelled, settings.effectiveWatchProgressSource == .mdblist,
+                      settings.tracking.mdbListAccessToken == token else { return }
+                var entries = playback.compactMap { Self.progress(from: $0) }
+                for item in history {
+                    guard let updatedAt = item.watchedAt else { continue }
+                    let videoId: String
+                    if item.contentType == .series {
+                        guard let season = item.season, let episode = item.episode else { continue }
+                        videoId = "\(item.contentId):\(season):\(episode)"
+                    } else {
+                        videoId = item.contentId
+                    }
+                    entries.append(WatchProgress(contentId: item.contentId, contentType: item.contentType.rawValue,
+                        videoId: videoId, season: item.season, episode: item.episode,
+                        positionSeconds: 100, durationSeconds: 100, updatedAt: updatedAt))
+                }
+                // A newer paused position can represent a rewatch; timestamps decide.
+                let count = library.adoptProgressBatch(entries)
+                adopted.formUnion(entries.map(\.videoId))
+                mdbListSyncStatus = "Synced \(history.count) watched titles/episodes and \(playback.count) resume points (\(count) updated)."
+                var previewBudget = 24
+                let recent = entries.sorted { $0.updatedAt > $1.updatedAt }
+                var hydrated = Set<String>()
+                for entry in recent {
+                    guard previewBudget > 0, !Task.isCancelled else { break }
+                    guard hydrated.insert(entry.contentId).inserted,
+                          library.cachedPreview(contentType: entry.contentType, contentId: entry.contentId) == nil else { continue }
                     previewBudget -= 1
-                    let candidates = addons.addonsProviding(resource: "meta", type: entry.contentType, id: entry.contentId)
-                    for addon in candidates {
+                    for addon in addons.addonsProviding(resource: "meta", type: entry.contentType, id: entry.contentId) {
                         if let meta = try? await client.fetchMeta(addon: addon, type: entry.contentType, id: entry.contentId) {
                             library.cache(meta.preview())
+                            if entry.contentType == "series" { library.cacheEpisodes(meta.episodeRefs, forContentId: entry.contentId) }
                             break
                         }
                     }
                 }
-            }
-            // Pull explicit watched history as well; the most recent timestamp wins. A show
-            // row without a specific episode is not a claim that every episode was watched.
-            for item in await MDBListClient.shared.watched(token: token) {
-                guard let updatedAt = item.watchedAt else { continue }
-                let videoId: String
-                if item.contentType == .series {
-                    guard let season = item.season, let episode = item.episode else { continue }
-                    videoId = "\(item.contentId):\(season):\(episode)"
-                } else {
-                    videoId = item.contentId
-                }
-                let entry = WatchProgress(contentId: item.contentId, contentType: item.contentType.rawValue,
-                    videoId: videoId, season: item.season, episode: item.episode,
-                    positionSeconds: 100, durationSeconds: 100, updatedAt: updatedAt)
-                if adopt(entry, into: library) { adopted.insert(entry.videoId) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                mdbListSyncStatus = "MDBList sync failed. Check your account connection and try again."
+                return
             }
         } else {
             let clientId = settings.tracking.simklClientId
@@ -248,7 +267,7 @@ final class RemoteProgressService {
             // from whatever this device recorded, never from here.
             positionSeconds: min(100, max(0, item.progress)),
             durationSeconds: 100,
-            updatedAt: item.pausedAt ?? Date()
+            updatedAt: item.pausedAt ?? Date(), percentageOnly: true
         )
     }
 
@@ -270,7 +289,7 @@ final class RemoteProgressService {
             episode: item.episode,
             positionSeconds: (item.runtimeMinutes.flatMap { $0 > 0 ? Double($0) * 60 : nil } ?? 100) * min(100, max(0, item.progressPercent)) / 100,
             durationSeconds: (item.runtimeMinutes.flatMap { $0 > 0 ? Double($0) * 60 : nil } ?? 100),
-            updatedAt: item.updatedAt ?? Date()
+            updatedAt: item.updatedAt ?? Date(), percentageOnly: (item.runtimeMinutes ?? 0) <= 0
         )
     }
 

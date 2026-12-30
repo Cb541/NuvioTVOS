@@ -221,7 +221,7 @@ final class AppSettings {
             width: dp(CGFloat(layout.posterCardWidthDp)),
             height: dp(CGFloat(layout.posterCardHeightDp)),
             cornerRadius: dp(CGFloat(layout.posterCardCornerRadiusDp)),
-            showsLabels: layout.posterLabelsEnabled,
+            showsLabels: layout.labelsEnabledForSelectedLayout,
             preferLandscape: layout.modernLandscapePostersEnabled,
             backdropExpandEnabled: layout.focusedPosterBackdropExpandEnabled,
             backdropExpandDelay: layout.focusedPosterBackdropExpandDelaySeconds,
@@ -313,6 +313,7 @@ final class AppSettings {
     var cardDepthStyle: CardDepthStyle {
         guard layout.cardDepthEnabled else { return .disabled }
         return CardDepthStyle(
+            enabled: true,
             posters: layout.cardDepthPostersEnabled,
             continueWatching: layout.cardDepthContinueWatchingEnabled,
             episodes: layout.cardDepthEpisodeCardsEnabled,

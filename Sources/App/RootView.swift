@@ -11,6 +11,7 @@ struct RootView: View {
     @Environment(ProfileStore.self) private var profiles
     @Environment(NuvioAccountStore.self) private var account
     @Environment(NuvioSyncService.self) private var sync
+    @Environment(RemoteProgressService.self) private var remoteProgress
     @Environment(\.scenePhase) private var scenePhase
 
     /// Latched once at appearance rather than recomputed: the walk-through must not vanish
@@ -121,7 +122,20 @@ struct RootView: View {
         // And coming back to the app: a television is left running for days, so "at launch"
         // can mean "a week ago". What was watched on a phone this afternoon should be here.
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { syncAccount() }
+            if phase == .active {
+                syncAccount()
+                Task { await remoteProgress.refreshIfNeeded(settings: settings, library: library, addons: addons) }
+            }
+        }
+        .onChange(of: settings.effectiveWatchProgressSource) { _, source in
+            if source != .local {
+                Task { await remoteProgress.refreshIfNeeded(settings: settings, library: library, addons: addons, force: true) }
+            } else {
+                syncAccount()
+            }
+        }
+        .onChange(of: settings.effectiveLibrarySourceMode) { _, source in
+            if source == .local { syncAccount() }
         }
         // The addon store owns catalog ordering but the preference lives in Layout settings.
         .onChange(of: settings.layout.followAddonsOrder, initial: true) { _, follows in

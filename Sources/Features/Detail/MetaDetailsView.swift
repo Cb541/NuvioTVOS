@@ -99,19 +99,14 @@ struct MetaDetailsView: View {
     /// menu column, so a backdrop that stops at the column leaves a hard vertical seam and a
     /// tenth of the screen of flat grey. `bleed` gives that back — see `bleedingLeading`.
     private func backdrop(size: CGSize, bleed: CGFloat) -> some View {
-        let width = size.width + max(0, bleed)
-        return ZStack(alignment: .topLeading) {
-            RemoteImage(url: model.meta?.backdropUrl ?? request.heroBackdropUrl, contentMode: .fill) {
-                colors.background
-            }
-            .frame(width: width, height: size.height)
-            .clipped()
-
-            ModernHeroGradient(background: colors.background, fullScreen: true)
-                .frame(width: width, height: size.height)
-        }
-        .frame(width: width, height: size.height)
-        .bleedingLeading(by: bleed)
+        ArtworkBackdropView(
+            url: model.meta?.backdropUrl ?? request.heroBackdropUrl,
+            mode: settings.layout.detailBackgroundMode,
+            fullScreen: true,
+            size: size,
+            bleed: bleed,
+            background: colors.background
+        )
     }
 
     // MARK: Content
@@ -661,7 +656,7 @@ struct EpisodesSection: View {
                     model.seasonPosters[$0]?.nilIfBlank == nil
                 }
 
-                if !posterSeasons.isEmpty {
+                if settings.layout.detailSeasonPostersEnabled && !posterSeasons.isEmpty {
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(spacing: NuvioTheme.components.row.itemSpacing) {
                             ForEach(posterSeasons, id: \.self) { season in

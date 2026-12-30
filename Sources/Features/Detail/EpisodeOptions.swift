@@ -227,11 +227,11 @@ struct EpisodeOptionsDialog: View {
             }
         }
 
-        guard let imdb = meta.imdbId?.nilIfBlank ?? (meta.id.hasPrefix("tt") ? meta.id : nil) else {
-            return
-        }
+        let imdb = meta.imdbId?.nilIfBlank ?? (meta.id.hasPrefix("tt") ? meta.id : "")
         let sent = targets
         let preview = meta.preview()
+        guard !imdb.isEmpty || (settings.effectiveWatchProgressSource == .mdblist
+            && (!preview.trackingIds.isEmpty || meta.id.hasPrefix("tmdb:") || meta.id.hasPrefix("tvdb:"))) else { return }
         Task {
             for target in sent {
                 await tracking.watched(

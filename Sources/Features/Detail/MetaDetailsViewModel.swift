@@ -203,7 +203,7 @@ final class MetaDetailsViewModel {
 
         // Keep addon-provided season artwork and let TMDB fill only missing seasons.
         var mergedSeasonPosters = seasonPosters
-        for (season, poster) in result.seasonPosters {
+        for (season, poster) in result.seasonPosters where settings.tmdb.useSeasonPosters {
             if mergedSeasonPosters[season]?.nilIfBlank == nil {
                 mergedSeasonPosters[season] = poster
             }
@@ -243,7 +243,9 @@ final class MetaDetailsViewModel {
             moreLikeThis = result.recommendations
         }
 
-        await loadCollection(result.collection, meta: merged, settings: settings)
+        if settings.tmdb.useCollections {
+            await loadCollection(result.collection, meta: merged, settings: settings)
+        } else { collection = nil }
 
         await enrichEpisodes(season: selectedSeason, settings: settings)
     }

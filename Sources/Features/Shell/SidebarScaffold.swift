@@ -57,14 +57,14 @@ struct SidebarScaffold<Content: View>: View {
     /// over the column without moving a single focusable frame. See `bleedingLeading`.
     private var contentLeadingOffset: CGFloat {
         guard isModernSidebar else { return NuvioTheme.components.sidebar.expandedWidth }
-        guard isExpanded else { return 0 }
+        guard isExpanded else { return settings.layout.sidebarHidden ? 0 : railColumnWidth }
         return max(NuvioTheme.layout.sidebarContentOffset, railColumnWidth)
     }
 
     /// The modern sidebar disappears completely when collapsed. Classic mode remains visible.
     private var shouldShowSidebar: Bool {
         !isModernSidebar
-            || !settings.layout.sidebarCollapsedByDefault
+            || !settings.layout.sidebarHidden
             || isExpanded
     }
 
@@ -117,10 +117,10 @@ struct SidebarScaffold<Content: View>: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .focusSection()
                 .prefersDefaultFocus(in: shellFocus)
-                .padding(.leading, isExpanded ? contentLeadingOffset - railColumnWidth : 0)
+                .padding(.leading, isExpanded ? max(0, contentLeadingOffset - railColumnWidth) : contentLeadingOffset)
                 .environment(
                     \.shellLeadingInset,
-                    isExpanded ? contentLeadingOffset : 0
+                    contentLeadingOffset
                 )
                 .disabled(isExpanded)
 
@@ -244,10 +244,7 @@ struct SidebarScaffold<Content: View>: View {
             return
         }
         // `sidebar_collapsed_by_default` off means the panel starts — and stays — open.
-        guard settings.layout.sidebarCollapsedByDefault else {
-            if !isExpanded { isExpanded = true }
-            return
-        }
+        // The sidebar now always begins collapsed; the viewer chooses an icon rail or hidden mode.
         guard !isDismissing else { return }
         // Focus arriving on the pill — via LEFT — is what opens the panel. Focus leaving is not
         // what closes it; `collapse()` is, so that the order above is always respected.
@@ -343,42 +340,85 @@ struct SidebarScaffold<Content: View>: View {
     @ViewBuilder
     private var panelBackground: some View {
         let shape = RoundedRectangle(cornerRadius: tokens.panelRadius, style: .continuous)
+        let glass = settings.layout.modernSidebarGlass
         if settings.layout.glassSidePanelEnabled {
-            shape
-                // The material must be the visible base layer.  Filling an opaque tint above
-                // it (as before) technically kept the blur in the hierarchy but hid all of
-                // its refraction, which made the menu read as a flat grey dialog.
-                .fill(settings.layout.modernSidebarBlurEnabled ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(colors.surface.opacity(0.82)))
-                .overlay {
-                    shape.fill(
-                        LinearGradient(
-                            colors: [
-                                colors.glassPanelTop.opacity(0.42),
-                                colors.glassPanelBottom.opacity(0.22)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
+            switch glass {
+            case .none:
+                shape
+                    .fill(colors.surface.opacity(0.92))
+                    .overlay {
+                        shape.strokeBorder(colors.border.opacity(0.6), lineWidth: NuvioTheme.strokes.hairline)
+                    }
+                    .shadow(color: .black.opacity(0.34), radius: dp(18), y: dp(7))
+            case .dark:
+                shape
+                    // The material must be the visible base layer. Filling an opaque tint above
+                    // it (as before) technically kept the blur in the hierarchy but hid all of
+                    // its refraction, which made the menu read as a flat grey dialog.
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    colors.glassPanelTop.opacity(0.42),
+                                    colors.glassPanelBottom.opacity(0.22)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
                         )
-                    )
-                }
-                .overlay {
-                    // A single flat hairline reads as a border; glass reads as a lit edge, so
-                    // the stroke falls off from the top where the light is.
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [
-                                .white.opacity(0.45),
-                                .white.opacity(0.12),
-                                .white.opacity(0.05)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: NuvioTheme.strokes.thin
-                    )
-                }
-                // Glass sits above the content rather than being painted into it.
-                .shadow(color: .black.opacity(0.34), radius: dp(18), y: dp(7))
+                    }
+                    .overlay {
+                        // A single flat hairline reads as a border; glass reads as a lit edge, so
+                        // the stroke falls off from the top where the light is.
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    .white.opacity(0.45),
+                                    .white.opacity(0.12),
+                                    .white.opacity(0.05)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: NuvioTheme.strokes.thin
+                        )
+                    }
+                    // Glass sits above the content rather than being painted into it.
+                    .shadow(color: .black.opacity(0.34), radius: dp(18), y: dp(7))
+            case .light:
+                // Upstream 1.2.0-beta.11 (`SidebarGlass.LIGHT`): brighter glass that shows more
+                // of the page behind the sidebar while keeping icons and labels legible.
+                shape
+                    .fill(.thinMaterial)
+                    .overlay {
+                        shape.fill(
+                            LinearGradient(
+                                colors: [
+                                    Color.white.opacity(0.18),
+                                    Color.white.opacity(0.08)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
+                    }
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [
+                                    .white.opacity(0.58),
+                                    .white.opacity(0.20),
+                                    .white.opacity(0.08)
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: NuvioTheme.strokes.thin
+                        )
+                    }
+                    .shadow(color: .black.opacity(0.28), radius: dp(18), y: dp(7))
+            }
         } else {
             shape
                 .fill(colors.surface)

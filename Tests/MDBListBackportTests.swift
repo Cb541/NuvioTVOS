@@ -15,4 +15,43 @@ final class MDBListBackportTests: XCTestCase {
         XCTAssertEqual(progress?.positionSeconds, 1800)
         XCTAssertEqual(progress?.durationSeconds, 7200)
     }
+
+    func testGroupedWatchedResponse() throws {
+        let data = Data("""
+        {"movies":[{"movie":{"ids":{"imdbid":"tt1234567"}},"last_watched_at":"2025-01-02T03:04:05Z"}],
+         "episodes":[{"episode":{"season":2,"number":4,"show":{"ids":{"tmdbid":12345}}},"last_watched_at":"2025-01-03T03:04:05Z"}],
+         "pagination":{"offset":0,"limit":1000,"has_more":false}}
+        """.utf8)
+        let rows = try MDBListClient.decodeWatchedHistory(data)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows[0].contentId, "tt1234567")
+        XCTAssertEqual(rows[1].contentId, "tmdb:12345")
+        XCTAssertEqual(rows[1].season, 2)
+        XCTAssertEqual(rows[1].episode, 4)
+    }
+
+    func testNestedPlaybackResponse() throws {
+        let data = Data("""
+        [{"id":10,"type":"episode","progress":27.5,"paused_at":"2025-01-02T03:04:05Z",
+          "episode":{"season":3,"number":2},"show":{"ids":{"imdbid":"tt1234567"},"runtime":50}}]
+        """.utf8)
+        let row = try XCTUnwrap(MDBListClient.decodePlayback(data).first)
+        XCTAssertEqual(row.contentId, "tt1234567")
+        XCTAssertEqual(row.season, 3)
+        XCTAssertEqual(row.episode, 2)
+        XCTAssertEqual(row.progressPercent, 27.5)
+        XCTAssertNil(row.runtimeMinutes)
+    }
+
+    func testEpisodeWriteUsesNestedIds() throws {
+        let result = try XCTUnwrap(MDBListClient.watchedPayload(
+            contentId: "tt1234567", contentType: .series, imdbId: nil,
+            season: 3, episode: 2, isWatched: true, watchedAt: Date(timeIntervalSince1970: 0)))
+        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any]
+        let shows = try XCTUnwrap(json?["shows"] as? [[String: Any]])
+        XCTAssertEqual((shows.first?["ids"] as? [String: Any])?["imdb"] as? String, "tt1234567")
+        let seasons = try XCTUnwrap(shows.first?["seasons"] as? [[String: Any]])
+        let episodes = try XCTUnwrap(seasons.first?["episodes"] as? [[String: Any]])
+        XCTAssertEqual(episodes.first?["number"] as? Int, 2)
+    }
 }

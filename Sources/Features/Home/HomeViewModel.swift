@@ -10,6 +10,7 @@ final class CatalogRowState: Identifiable {
     /// Everything the addon returned. `items` is what survives the presentation filter, so
     /// toggling "hide unreleased" does not require refetching the catalog.
     var rawItems: [MetaPreview] = []
+    var nextSkip = 0
     var items: [MetaPreview] = []
     var isLoading = false
     var isLoadingMore = false
@@ -92,8 +93,23 @@ final class HomeViewModel {
         return preferred.isEmpty ? rows : preferred
     }
 
-    var heroItem: MetaPreview? {
+    /// The title on the hero as its catalogue gave it.
+    var baseHeroItem: MetaPreview? {
         focusedItem ?? heroRows.first(where: { !$0.items.isEmpty })?.items.first
+    }
+
+    /// TMDB's version of each hero title, keyed by what the enrichment depended on
+    /// (`HomeHeroEnrichment`), and the key the current hero and settings ask for — `nil` while
+    /// the enrichment is off, so switching it off shows the catalogue's fields again at once.
+    var heroEnrichments: [String: MetaPreview] = [:]
+    var activeHeroEnrichmentKey: String?
+
+    /// The title on the hero, with TMDB's fields once they arrive.
+    var heroItem: MetaPreview? {
+        guard let base = baseHeroItem else { return nil }
+        guard let key = activeHeroEnrichmentKey, key.hasPrefix(base.rowKey + "|"),
+              let enriched = heroEnrichments[key] else { return base }
+        return enriched
     }
 
     /// Catalogs backing the Modern hero carousel when nothing is focused yet.
@@ -152,10 +168,7 @@ final class HomeViewModel {
         defer { row.isLoading = false }
 
         // Some catalogs refuse to answer without a genre; seed the first offered option.
-        var extras: [(String, String)] = []
-        if row.descriptor.requiresGenre, let genre = row.descriptor.genreOptions.first {
-            extras.append(("genre", genre))
-        }
+        let extras = row.descriptor.homeExtraArgs
 
         do {
             let items = try await client.fetchCatalog(
@@ -166,6 +179,7 @@ final class HomeViewModel {
                 extraArgs: extras
             )
             row.setItems(dedupe(items))
+            row.nextSkip = items.count
             row.reachedEnd = items.count < (row.descriptor.pageSize ?? pageSize)
             row.error = nil
         } catch {
@@ -185,8 +199,10 @@ final class HomeViewModel {
                 type: row.descriptor.apiType,
                 catalogId: row.descriptor.id,
                 // Paging is against what the addon returned, not what survived the filter.
-                skip: row.rawItems.count
+                skip: row.nextSkip,
+                extraArgs: row.descriptor.homeExtraArgs
             )
+            row.nextSkip += items.count
             guard !items.isEmpty else {
                 row.reachedEnd = true
                 return

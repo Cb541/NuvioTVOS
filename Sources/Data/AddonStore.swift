@@ -187,7 +187,7 @@ final class AddonStore {
     var orderedHomeCatalogs: [(addon: Addon, catalog: CatalogDescriptor)] {
         var byKey: [String: (addon: Addon, catalog: CatalogDescriptor)] = [:]
         for addon in enabledAddons {
-            for catalog in addon.catalogs where catalog.showInHome {
+            for catalog in addon.catalogs where !catalog.isSearchOnly {
                 byKey["\(addon.baseUrl)#\(catalog.descriptorKey)"] = (addon: addon, catalog: catalog)
             }
         }
@@ -487,7 +487,7 @@ final class AddonStore {
             addon.catalogs
                 .filter { catalog in
                     let key = "\(addon.baseUrl)#\(catalog.descriptorKey)"
-                    return catalog.showInHome || explicitlyEnabledCatalogs.contains(key)
+                    return !catalog.isSearchOnly && (catalog.shouldShowOnHome || explicitlyEnabledCatalogs.contains(key))
                 }
                 .map {
                     HomeRowOrder.Catalog(
@@ -532,7 +532,7 @@ final class AddonStore {
             CatalogOrderEntry(
                 addonBaseUrl: $0.addon.baseUrl,
                 catalogKey: $0.catalog.descriptorKey,
-                enabled: $0.catalog.showInHome
+                enabled: $0.catalog.shouldShowOnHome
             )
         }
         let availableCollections = (collectionIds ?? []).map { CatalogOrderEntry(collectionId: $0) }

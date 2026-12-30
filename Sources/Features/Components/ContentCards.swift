@@ -3,6 +3,7 @@ import SwiftUI
 // MARK: - Poster card (port of ContentCard.kt)
 
 struct ContentCard: View {
+    @Environment(AppSettings.self) private var settings
     @Environment(\.nuvioColors) private var colors
     @Environment(\.posterMetrics) private var metrics
     @Environment(\.customPosterPattern) private var posterPattern
@@ -93,7 +94,7 @@ struct ContentCard: View {
                 }
             }
 
-            if showLabels {
+            if showLabels && !(shape == .landscape && settings.layout.alwaysShowLandscapeClearlogo) {
                 labels
                     .opacity(hideVisuals ? 0 : 1)
                     .padding(.top, NuvioTheme.spacing.sm)
@@ -115,7 +116,7 @@ struct ContentCard: View {
             .frame(width: cardWidth, height: baseHeight)
             .clipped()
 
-            if isExpanded {
+            if isExpanded || (shape == .landscape && settings.layout.alwaysShowLandscapeClearlogo) {
                 expandedOverlay
             }
 

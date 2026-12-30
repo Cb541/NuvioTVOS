@@ -126,6 +126,7 @@ final class DiscoverViewModel {
                 }
             } catch {
                 guard !Task.isCancelled else { return }
+                reachedEnd = true
                 self.error = error.localizedDescription
             }
         }

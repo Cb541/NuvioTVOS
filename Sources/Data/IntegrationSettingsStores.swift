@@ -365,6 +365,12 @@ final class TmdbSettingsStore: PreferenceStore {
         set { setBool("tmdb_use_episodes", newValue) }
     }
 
+    /// `tmdb_use_season_posters`: TMDB's poster for each season, for the season tabs.
+    var useSeasonPosters: Bool {
+        get { bool("tmdb_use_season_posters", default: true) }
+        set { setBool("tmdb_use_season_posters", newValue) }
+    }
+
     var useTrailers: Bool {
         get { bool("tmdb_use_trailers", default: true) }
         set { setBool("tmdb_use_trailers", newValue) }
@@ -388,6 +394,19 @@ final class TmdbSettingsStore: PreferenceStore {
     var useMoreLikeThis: Bool {
         get { bool("tmdb_use_more_like_this", default: true) }
         set { setBool("tmdb_use_more_like_this", newValue) }
+    }
+
+    /// `tmdb_modern_home_enabled`: TMDB enrichment of the Home hero in the Modern layout too.
+    /// Classic has it whenever TMDB is on; upstream keeps Modern out unless this is set.
+    var modernHomeEnabled: Bool {
+        get { bool("tmdb_modern_home_enabled", default: false) }
+        set { setBool("tmdb_modern_home_enabled", newValue) }
+    }
+
+    /// `tmdb_use_collections`: the franchise row on a film's detail page.
+    var useCollections: Bool {
+        get { bool("tmdb_use_collections", default: true) }
+        set { setBool("tmdb_use_collections", newValue) }
     }
 
     var enrichContinueWatching: Bool {
@@ -455,6 +474,41 @@ final class MDBListSettingsStore: PreferenceStore {
     var showMal: Bool {
         get { bool("mdblist_show_mal", default: false) }
         set { setBool("mdblist_show_mal", newValue) }
+    }
+
+    /// `mdblist_show_on_hero`: the first three enabled ratings on the Home hero, in place of the
+    /// IMDb score.
+    var showOnHero: Bool {
+        get { bool("mdblist_show_on_hero", default: false) }
+        set { setBool("mdblist_show_on_hero", newValue) }
+    }
+
+    /// `mdblist_rating_order`, every provider the stored list names, in its order.
+    var ratingOrder: [MDBListRatingProvider] {
+        get { MDBListRatingOrder.providers(ratingOrderTokens) }
+        set { setString("mdblist_rating_order", MDBListRatingOrder.replacing(ratingOrderTokens, with: newValue).joined(separator: ",")) }
+    }
+
+    private var ratingOrderTokens: [String] {
+        MDBListRatingOrder.tokens(storedValue("mdblist_rating_order") as? String)
+    }
+
+    /// Upstream's `enabledRatingOrder()`: what the detail hero and Home hero draw, in this order.
+    var enabledRatingOrder: [MDBListRatingProvider] {
+        ratingOrder.filter(isShown)
+    }
+
+    func isShown(_ provider: MDBListRatingProvider) -> Bool {
+        switch provider {
+        case .imdb: showImdb
+        case .trakt: showTrakt
+        case .tmdb: showTmdb
+        case .tomatoes: showTomatoes
+        case .audience: showAudience
+        case .letterboxd: showLetterboxd
+        case .metacritic: showMetacritic
+        case .mal: showMal
+        }
     }
 
     var isUsable: Bool { enabled && !apiKey.trimmingCharacters(in: .whitespaces).isEmpty }

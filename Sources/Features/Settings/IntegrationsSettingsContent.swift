@@ -5,6 +5,9 @@ import SwiftUI
 struct TrackingSettingsContent: View {
     @Environment(\.nuvioColors) private var colors
     @Environment(AppSettings.self) private var settings
+    @Environment(RemoteProgressService.self) private var remoteProgress
+    @Environment(LibraryStore.self) private var library
+    @Environment(AddonStore.self) private var addons
 
     @State private var deviceCode: TraktClient.DeviceCode?
     @State private var authTask: Task<Void, Never>?
@@ -108,9 +111,8 @@ struct TrackingSettingsContent: View {
                         value: tracking.simklUsername.nilIfBlank ?? L10n.text("settings.integrations.simkl_account", fallback: "Simkl account"),
                         tint: colors.success
                     )
-                    Text("Watch progress and watched history sync when MDBList is selected as the watch progress source. Live playback reporting from an external player is not available.")
-                        .nuvioText(NuvioTextStyles.bodyCompact)
-                        .foregroundStyle(colors.textSecondary)
+                    SettingsToggle(title: L10n.text("settings.integrations.report_watched", fallback: "Report watched"),
+                                   isOn: $tracking.simklScrobbleEnabled)
                     SettingsRow(
                         title: L10n.text("settings.integrations.sign_out", fallback: "Sign out"),
                         subtitle: L10n.text("settings.integrations.sign_out_sub", fallback: "Remove the token from this device"),
@@ -168,6 +170,21 @@ struct TrackingSettingsContent: View {
                             ?? L10n.text("settings.integrations.mdblist_account", fallback: "MDBList account"),
                         tint: colors.success
                     )
+                    SettingsInfoRow(title: "Watch synchronization",
+                                    value: settings.effectiveWatchProgressSource == .mdblist ? "Enabled" : "Not selected")
+                    SettingsRow(
+                        title: settings.effectiveWatchProgressSource == .mdblist ? "Sync watched history now" : "Use MDBList for watch synchronization",
+                        subtitle: remoteProgress.mdbListSyncStatus ?? "Import watched titles and resume points; send manual watched changes back.",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        action: {
+                            tracking.watchProgressSource = .mdblist
+                            Task { await remoteProgress.refreshIfNeeded(settings: settings, library: library, addons: addons, force: true) }
+                        }
+                    )
+                    .disabled(remoteProgress.isRefreshing)
+                    Text("Automatic playback progress is available only when the player reports it to Nuvio.")
+                        .nuvioText(NuvioTextStyles.bodyCompact)
+                        .foregroundStyle(colors.textSecondary)
                     SettingsRow(
                         title: L10n.text("settings.integrations.sign_out", fallback: "Sign out"),
                         subtitle: L10n.text("settings.integrations.sign_out_sub", fallback: "Remove the token from this device"),
@@ -435,10 +452,13 @@ struct TmdbSettingsCard: View {
                         text: $tmdb.language
                     )
                     SettingsToggle(title: L10n.text("settings.integrations.artwork_logos", fallback: "Artwork and logos"), isOn: $tmdb.useArtwork)
+                    SettingsToggle(title: "TMDB enrichment on Modern Home", isOn: $tmdb.modernHomeEnabled)
                     SettingsToggle(title: L10n.text("settings.integrations.overview_rating", fallback: "Overview and rating"), isOn: $tmdb.useBasicInfo)
                     SettingsToggle(title: L10n.text("settings.integrations.runtime_details", fallback: "Runtime and details"), isOn: $tmdb.useDetails)
                     SettingsToggle(title: L10n.text("settings.integrations.cast", fallback: "Cast"), isOn: $tmdb.useCredits)
                     SettingsToggle(title: L10n.text("settings.integrations.episode_data", fallback: "Episode data"), isOn: $tmdb.useEpisodes)
+                    SettingsToggle(title: L10n.text("settings.integrations.tmdb_season_posters", fallback: "Season posters"), isOn: $tmdb.useSeasonPosters)
+                    SettingsToggle(title: L10n.text("settings.integrations.tmdb_collections", fallback: "Franchise collections"), isOn: $tmdb.useCollections)
                     SettingsToggle(title: L10n.text("settings.integrations.trailers", fallback: "Trailers"), isOn: $tmdb.useTrailers)
                     SettingsToggle(title: L10n.text("settings.integrations.networks", fallback: "Networks"), isOn: $tmdb.useNetworks)
                     SettingsToggle(title: L10n.text("settings.integrations.production_companies", fallback: "Production companies"), isOn: $tmdb.useProductions)
@@ -480,17 +500,39 @@ struct MDBListSettingsCard: View {
                         masked: true,
                         text: $mdblist.apiKey
                     )
-                    SettingsToggle(title: "IMDb", isOn: $mdblist.showImdb)
-                    SettingsToggle(title: "TMDB", isOn: $mdblist.showTmdb)
-                    SettingsToggle(title: L10n.text("settings.integrations.rotten_tomatoes", fallback: "Rotten Tomatoes"), isOn: $mdblist.showTomatoes)
-                    SettingsToggle(title: L10n.text("settings.integrations.audience_score", fallback: "Audience score"), isOn: $mdblist.showAudience)
-                    SettingsToggle(title: "Metacritic", isOn: $mdblist.showMetacritic)
-                    SettingsToggle(title: "Trakt", isOn: $mdblist.showTrakt)
-                    SettingsToggle(title: "Letterboxd", isOn: $mdblist.showLetterboxd)
-                    SettingsToggle(title: "MyAnimeList", isOn: $mdblist.showMal)
+                    SettingsToggle(
+                        title: L10n.text("settings.integrations.mdblist_on_hero", fallback: "Use Ratings on Hero"),
+                        subtitle: L10n.text("settings.integrations.mdblist_on_hero_sub", fallback: "Show MDBList ratings on the Home hero"),
+                        isOn: $mdblist.showOnHero
+                    )
+                    // In the viewer's order, as upstream lists them: each row is a source's switch.
+                    ForEach(mdblist.ratingOrder) { provider in
+                        SettingsToggle(title: provider.displayName, isOn: mdbListToggle(provider, in: mdblist))
+                    }
+                    // Adaptation: up and down buttons, as for the stream sorter, where upstream
+                    // moves a row in a drag mode of its list.
+                    SettingsPriorityListRow(
+                        title: L10n.text("settings.integrations.mdblist_rating_order", fallback: "Rating Order"),
+                        subtitle: L10n.text("settings.integrations.mdblist_rating_order_sub", fallback: "The first three enabled and available ratings are shown on the hero."),
+                        order: $mdblist.ratingOrder
+                    )
                 }
             }
         }
+    }
+}
+
+private func mdbListToggle(_ provider: MDBListRatingProvider, in mdblist: MDBListSettingsStore) -> Binding<Bool> {
+    @Bindable var mdblist = mdblist
+    return switch provider {
+    case .imdb: $mdblist.showImdb
+    case .trakt: $mdblist.showTrakt
+    case .tmdb: $mdblist.showTmdb
+    case .tomatoes: $mdblist.showTomatoes
+    case .audience: $mdblist.showAudience
+    case .letterboxd: $mdblist.showLetterboxd
+    case .metacritic: $mdblist.showMetacritic
+    case .mal: $mdblist.showMal
     }
 }
 

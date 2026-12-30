@@ -13,6 +13,7 @@ struct WatchProgress: Codable, Hashable, Identifiable {
     var positionSeconds: Double
     var durationSeconds: Double
     var updatedAt: Date
+    var percentageOnly: Bool? = nil
 
     var id: String { videoId }
 
@@ -31,6 +32,9 @@ struct WatchProgress: Codable, Hashable, Identifiable {
 
     /// Shared translated label for the source picker and Continue Watching cards.
     var remainingLabel: String {
+        if percentageOnly == true {
+            return "\(Int((fraction * 100).rounded()))% watched"
+        }
         let minutes = Int(remainingSeconds / 60)
         guard minutes > 0 else {
             return L10n.text("card.almost_done", fallback: "Almost done")
@@ -441,6 +445,21 @@ final class LibraryStore {
         guard !pendingProgressDeletions.contains(incoming.videoId) else { return }
         progress[incoming.videoId] = incoming
         persistProgress()
+    }
+
+    /// Adopt a remote history snapshot in one disk write, retaining local newer changes and
+    /// unsent deletions. Imported history can contain thousands of episodes.
+    @discardableResult
+    func adoptProgressBatch(_ incoming: [WatchProgress]) -> Int {
+        var count = 0
+        for entry in incoming {
+            guard !pendingProgressDeletions.contains(entry.videoId) else { continue }
+            if let current = progress[entry.videoId], current.updatedAt >= entry.updatedAt { continue }
+            progress[entry.videoId] = entry
+            count += 1
+        }
+        if count > 0 { persistProgress() }
+        return count
     }
 
     func adoptSavedItem(_ item: SavedLibraryItem) {

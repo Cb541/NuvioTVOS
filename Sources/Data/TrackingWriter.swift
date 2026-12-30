@@ -132,10 +132,9 @@ final class TrackingWriteService {
         removing: Bool = false,
         settings: AppSettings
     ) async {
-        guard let provider = TrackingWrites.remoteDestination(
-            librarySource: settings.tracking.librarySourceMode,
-            connected: settings.connectedTrackingProviders
-        ) else {
+        // Watched history belongs to the selected watch progress account, independently
+        // of the provider that supplies the saved library/watchlist.
+        guard let provider = settings.effectiveWatchProgressSource.providerId else {
             lastResult = .local
             return
         }
@@ -172,10 +171,15 @@ final class TrackingWriteService {
                 guard let token = await MDBListSession.token(settings.tracking) else {
                     throw TrackingWriteError.notSignedIn
                 }
+                let targetId = trackingIds["imdb"]?.nilIfBlank
+                    ?? imdbId.nilIfBlank
+                    ?? trackingIds["tmdb"].map { "tmdb:\($0)" }
+                    ?? trackingIds["tvdb"].map { "tvdb:\($0)" }
+                guard let targetId else { throw TrackingWriteError.noUsableId }
                 let accepted = await MDBListClient.shared.setWatched(
-                    contentId: trackingIds["imdb"] ?? imdbId,
+                    contentId: targetId,
                     contentType: type,
-                    imdbId: imdbId,
+                    imdbId: imdbId.nilIfBlank,
                     season: season,
                     episode: episode,
                     isWatched: !removing,

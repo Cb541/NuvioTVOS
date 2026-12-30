@@ -49,6 +49,37 @@ final class LayoutSettingsStore: PreferenceStore {
         set { setBool("sidebar_collapsed_by_default", newValue) }
     }
 
+    /// Port of upstream's `modernSidebarGlass` (`LayoutPreferenceDataStore.kt`, 1.2.0-beta.11):
+    /// coupled with `modern_sidebar_blur_enabled` so an earlier blur-on install opens as Dark glass
+    /// and toggling off preserves the chosen glass variant in sync.
+    var modernSidebarGlass: SidebarGlass {
+        get {
+            guard modernSidebarBlurEnabled else { return .none }
+            return option("modern_sidebar_glass", default: .dark)
+        }
+        set {
+            modernSidebarBlurEnabled = newValue != .none
+            if newValue != .none {
+                setOption("modern_sidebar_glass", newValue)
+            }
+        }
+    }
+
+    /// No icon column while closed: content runs full width and a leftward move from the edge
+    /// brings the menu in. tvOS-only, so it lives under its own key rather than stretching
+    /// Android's boolean.
+    var sidebarHidden: Bool {
+        get { bool("sidebar_hidden", default: true) }
+        set { setBool("sidebar_hidden", newValue) }
+    }
+
+    /// The choice the settings screen offers. Android's `sidebar_collapsed_by_default` is not
+    /// read on tvOS any more — see `SidebarScaffold.updateExpansion`.
+    var sidebarCollapsedStyle: SidebarCollapsedStyle {
+        get { sidebarHidden ? .hidden : .icons }
+        set { sidebarHidden = newValue == .hidden }
+    }
+
     var glassSidePanelEnabled: Bool {
         get { bool("glass_sidepanel_enabled", default: true) }
         set { setBool("glass_sidepanel_enabled", newValue) }
@@ -61,9 +92,30 @@ final class LayoutSettingsStore: PreferenceStore {
         set { setBool("hero_section_enabled", newValue) }
     }
 
+    /// `hero_description_auto_scroll_enabled` (upstream 1.1.0-beta.12): scroll a hero
+    /// description too long for its lines instead of cutting it off. Off by default, as upstream.
+    var heroDescriptionAutoScrollEnabled: Bool {
+        get { bool("hero_description_auto_scroll_enabled", default: false) }
+        set { setBool("hero_description_auto_scroll_enabled", newValue) }
+    }
+
     var modernHeroFullScreenBackdrop: Bool {
         get { bool("modern_hero_full_screen_backdrop", default: true) }
         set { setBool("modern_hero_full_screen_backdrop", newValue) }
+    }
+
+    /// `home_background_mode` (upstream 1.2.0-beta.11): how artwork fills Modern Home behind the
+    /// hero and rails (`NORMAL`, `CINEMATIC`, `DOMINANT_COLOR`).
+    var homeBackgroundMode: BackgroundMode {
+        get { option("home_background_mode", default: .normal) }
+        set { setOption("home_background_mode", newValue) }
+    }
+
+    /// `detail_background_mode` (upstream 1.2.0-beta.11): how artwork fills Details behind the
+    /// hero and sections (`NORMAL`, `CINEMATIC`, `DOMINANT_COLOR`).
+    var detailBackgroundMode: BackgroundMode {
+        get { option("detail_background_mode", default: .normal) }
+        set { setOption("detail_background_mode", newValue) }
     }
 
     var classicFocusGradientEnabled: Bool {
@@ -103,9 +155,32 @@ final class LayoutSettingsStore: PreferenceStore {
         set { setBool("poster_labels_enabled", newValue) }
     }
 
+    /// `modern_poster_labels_enabled` (upstream 1.2.0-beta.5, 564e23b3). The Modern layout never
+    /// drew labels upstream; this is its opt-in, separate from the Classic and Grid setting.
+    var modernPosterLabelsEnabled: Bool {
+        get { bool("modern_poster_labels_enabled", default: posterLabelsEnabled) }
+        set { setBool("modern_poster_labels_enabled", newValue) }
+    }
+
+    /// The label setting the selected layout reads.
+    var labelsEnabledForSelectedLayout: Bool {
+        get { selectedLayout == .modern ? modernPosterLabelsEnabled : posterLabelsEnabled }
+        set {
+            if selectedLayout == .modern { modernPosterLabelsEnabled = newValue } else { posterLabelsEnabled = newValue }
+        }
+    }
+
     var modernLandscapePostersEnabled: Bool {
         get { bool("modern_landscape_posters_enabled", default: false) }
         set { setBool("modern_landscape_posters_enabled", newValue) }
+    }
+
+    /// `always_show_landscape_clearlogo`: draw the title's logo on a landscape card instead of
+    /// its name. Independent of the Modern-view switch above, because a viewer who wants logos
+    /// wants them wherever landscape artwork is drawn.
+    var alwaysShowLandscapeClearlogo: Bool {
+        get { bool("always_show_landscape_clearlogo", default: false) }
+        set { setBool("always_show_landscape_clearlogo", newValue) }
     }
 
     // MARK: - Custom poster artwork
@@ -127,6 +202,12 @@ final class LayoutSettingsStore: PreferenceStore {
         guard !pattern.isEmpty else { return "" }
         return CustomPosterScreen.from(keys: customPosterEnabledScreens).contains(screen)
             ? pattern : ""
+    }
+
+    /// `detail_season_posters_enabled`: the season tabs as posters when any season has one.
+    var detailSeasonPostersEnabled: Bool {
+        get { bool("detail_season_posters_enabled", default: true) }
+        set { setBool("detail_season_posters_enabled", newValue) }
     }
 
     // MARK: - Focused poster expansion
@@ -168,7 +249,7 @@ final class LayoutSettingsStore: PreferenceStore {
     // MARK: - Card depth
 
     var cardDepthEnabled: Bool {
-        get { bool("card_depth_enabled", default: true) }
+        get { bool("card_depth_enabled", default: CardDepthStyle.default.enabled) }
         set { setBool("card_depth_enabled", newValue) }
     }
 
@@ -188,29 +269,46 @@ final class LayoutSettingsStore: PreferenceStore {
     }
 
     var cardDepthCastEnabled: Bool {
-        get { bool("card_depth_cast_enabled", default: false) }
+        get { bool("card_depth_cast_enabled", default: CardDepthStyle.default.cast) }
         set { setBool("card_depth_cast_enabled", newValue) }
     }
 
     var cardDepthTrailersEnabled: Bool {
-        get { bool("card_depth_trailers_enabled", default: false) }
+        get { bool("card_depth_trailers_enabled", default: CardDepthStyle.default.trailers) }
         set { setBool("card_depth_trailers_enabled", newValue) }
     }
 
+    /// The three depth sliders are 0–1 here and 0–100 in the Android app, which writes the same
+    /// keys; the blob converts them since 1.0.69, and a percentage stored before that is read as one.
+    nonisolated static func depthFraction(_ stored: Double) -> Double {
+        min(1, max(0, stored > 1 ? stored / 100 : stored))
+    }
+
     var cardDepthEdgeStrength: Double {
-        get { double("card_depth_edge_strength", default: 0.5) }
+        get { Self.depthFraction(double("card_depth_edge_strength", default: CardDepthStyle.defaultEdgeStrength)) }
         set { setDouble("card_depth_edge_strength", newValue) }
     }
 
     var cardDepthEdgeCoverage: Double {
-        get { double("card_depth_edge_coverage", default: 0.35) }
+        get { Self.depthFraction(double("card_depth_edge_coverage", default: CardDepthStyle.defaultEdgeCoverage)) }
         set { setDouble("card_depth_edge_coverage", newValue) }
     }
 
     var cardDepthSheenStrength: Double {
-        get { double("card_depth_sheen_strength", default: 0.4) }
+        get { Self.depthFraction(double("card_depth_sheen_strength", default: CardDepthStyle.defaultSheenStrength)) }
         set { setDouble("card_depth_sheen_strength", newValue) }
     }
+
+    /// `resetCardDepthStyle`: every depth key back to its default, the switch and surfaces too.
+    func resetCardDepth() {
+        for key in Self.cardDepthKeys { remove(key) }
+    }
+
+    nonisolated static let cardDepthKeys = [
+        "card_depth_enabled", "card_depth_edge_strength", "card_depth_sheen_strength",
+        "card_depth_edge_coverage", "card_depth_posters_enabled", "card_depth_continue_watching_enabled",
+        "card_depth_episode_cards_enabled", "card_depth_cast_enabled", "card_depth_trailers_enabled",
+    ]
 
     // MARK: - Catalog presentation
 
@@ -266,6 +364,11 @@ final class LayoutSettingsStore: PreferenceStore {
     var continueWatchingCardStyle: ContinueWatchingCardStyle {
         get { option("continue_watching_card_style", default: .landscape) }
         set { setOption("continue_watching_card_style", newValue) }
+    }
+
+    var continueWatchingClickAction: ContinueWatchingClickAction {
+        get { option("continue_watching_click_action", default: .details) }
+        set { setOption("continue_watching_click_action", newValue) }
     }
 
     var continueWatchingSortMode: ContinueWatchingSortMode {

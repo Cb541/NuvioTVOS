@@ -38,6 +38,9 @@ struct HomeView: View {
         .task(id: addons.catalogSignature) {
             await model.load(addonStore: addons, presentation: settings.catalogPresentation)
         }
+        .task(id: model.heroEnrichmentKey(settings: settings) ?? "off") {
+            await model.enrichHero(settings: settings)
+        }
         // Continue Watching from a tracking account rather than this device, when that is what
         // the viewer asked for. A no-op on the local setting, which is the default.
         .task(id: settings.effectiveWatchProgressSource) {
@@ -242,7 +245,24 @@ struct HomeRailList: View {
                         model.focusedItem = $0
                     },
                     onSelect: { entry in
-                        router.openDetail(entry.preview)
+                        // Keep the custom Details-first default; choosing Open Stream goes straight to sources.
+                        let upcoming: Bool
+                        if entry.isNextUp, let release = library.seriesEpisodes[entry.progress.contentId]?.first(where: { $0.videoId == entry.progress.videoId })?.released {
+                            upcoming = release > Date()
+                        } else { upcoming = false }
+                        if settings.layout.continueWatchingClickAction.opensDetails(isUpcoming: upcoming) {
+                            router.openDetail(entry.preview)
+                        } else {
+                            router.openStreams(StreamRequest(
+                                videoId: entry.progress.videoId, contentType: entry.progress.contentType,
+                                title: entry.preview.name, contentId: entry.progress.contentId,
+                                contentName: entry.preview.name, poster: entry.preview.poster,
+                                backdrop: entry.preview.background, logo: entry.preview.logo,
+                                season: entry.progress.season, episode: entry.progress.episode,
+                                episodeName: entry.episodeTitle, year: entry.preview.releaseInfo,
+                                imdbId: entry.preview.imdbId
+                            ))
+                        }
                     },
                     cardFocus: $focusedCardKey,
                     hideVisuals: hiddenHomeRowIDs.contains(continueWatchingRowID)
@@ -441,23 +461,17 @@ struct ModernHomeContent: View {
     /// over them, so the artwork — and the gradient that keeps the menu legible on top of it —
     /// runs to the physical edge of the panel.
     private func heroBackdrop(size: CGSize, bleed: CGFloat) -> some View {
-        let width = size.width + max(0, bleed)
-        let height = fullScreenBackdrop ? size.height : size.height * 0.82
-
-        return ZStack(alignment: .topLeading) {
-            RemoteImage(url: model.heroItem?.backdropUrl, contentMode: .fill) {
-                colors.background
-            }
-            .frame(width: width, height: height, alignment: .top)
-            .clipped()
-            .animation(NuvioMotion.slowTween, value: model.heroItem?.rowKey)
-
-            ModernHeroGradient(background: colors.background, fullScreen: fullScreenBackdrop)
-                .frame(width: width, height: height)
-        }
-        .frame(width: width, height: size.height, alignment: .top)
-        .bleedingLeading(by: bleed)
+        ArtworkBackdropView(
+            url: model.heroItem?.backdropUrl,
+            mode: settings.layout.homeBackgroundMode,
+            fullScreen: fullScreenBackdrop,
+            size: size,
+            bleed: bleed,
+            background: colors.background,
+            animationKey: model.heroItem?.rowKey
+        )
     }
+
 }
 
 /// Port of `ModernHeroGradientLayer` — a horizontal fade over the left 45% of the frame
@@ -529,6 +543,7 @@ struct ModernHeroInfo: View {
     @Environment(AppSettings.self) private var settings
     let item: MetaPreview?
     @State private var logoFailed = false
+    @State private var mdbListRatings: MDBListRatings?
 
     var body: some View {
         VStack(alignment: .leading, spacing: NuvioTheme.spacing.md) {
@@ -537,7 +552,7 @@ struct ModernHeroInfo: View {
             if let item {
                 titleBlock(item)
 
-                if !metaTokens(item).isEmpty {
+                if !metaTokens(item).isEmpty || showsHeroRatings {
                     HStack(spacing: NuvioTheme.spacing.md) {
                         ForEach(Array(metaTokens(item).enumerated()), id: \.offset) { index, token in
                             if index > 0 {
@@ -549,14 +564,17 @@ struct ModernHeroInfo: View {
                                 .nuvioText(NuvioTextStyles.metadata)
                                 .foregroundStyle(colors.textSecondary)
                         }
+                        if showsHeroRatings, let mdbListRatings {
+                            RatingsStrip(ratings: mdbListRatings, maxItems: 3)
+                        }
                     }
                 }
 
                 if let description = item.description?.nilIfBlank {
-                    Text(description)
+                    AutoScrollingText(text: description, lineLimit: 3,
+                                      isEnabled: settings.layout.heroDescriptionAutoScrollEnabled)
                         .nuvioText(NuvioTextStyles.bodyCompact)
                         .foregroundStyle(colors.textSecondary)
-                        .lineLimit(3)
                         .multilineTextAlignment(.leading)
                         .frame(maxWidth: dp(520), alignment: .leading)
                 }
@@ -564,7 +582,41 @@ struct ModernHeroInfo: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .animation(NuvioMotion.mediumTween, value: item?.rowKey)
+        .task(id: heroRatingsRequest) { await loadHeroRatings() }
     }
+
+    // MARK: MDBList ratings (`mdblist_show_on_hero`)
+
+    /// Upstream's `hasMdbListRatings`: the setting is on and the title has any score. They then
+    /// replace the IMDb entry, and the strip shows the first three enabled sources in the
+    /// viewer's order. The Modern hero draws them only while ratings are visible on Home; the
+    /// Classic hero always does (`ModernHomeHero.kt`, `HeroCarousel.kt`).
+    private var hasHeroRatings: Bool {
+        settings.mdblist.showOnHero && mdbListRatings.map { !$0.entries(order: settings.mdblist.enabledRatingOrder).isEmpty } == true
+    }
+
+    private var showsHeroRatings: Bool {
+        hasHeroRatings && (settings.layout.selectedLayout != .modern
+            || settings.layout.homeRatingsVisibility.showsRatings)
+    }
+
+    private var heroRatingsRequest: String {
+        "\(item?.id ?? "")|\(settings.mdblist.showOnHero)|\(settings.mdblist.enabled)"
+    }
+
+    /// Fetched for the title on the hero, where upstream enriches every hero candidate; the
+    /// client caches by title, so returning to one costs nothing.
+    private func loadHeroRatings() async {
+        mdbListRatings = nil
+        guard let item, settings.mdblist.showOnHero else { return }
+        let ratings = await MDBListClient.ratingsForViewer(
+            imdbId: item.imdbId, id: item.id, type: item.type, settings: settings
+        )
+        guard !Task.isCancelled else { return }
+        mdbListRatings = ratings
+    }
+
+
 
     @ViewBuilder
     private func titleBlock(_ item: MetaPreview) -> some View {
@@ -586,7 +638,7 @@ struct ModernHeroInfo: View {
     private func metaTokens(_ item: MetaPreview) -> [String] {
         var tokens: [String] = []
         if let info = item.releaseInfo?.nilIfBlank { tokens.append(info) }
-        if settings.layout.homeRatingsVisibility.showsRatings, let rating = item.imdbRating {
+        if settings.layout.homeRatingsVisibility.showsRatings, !showsHeroRatings, let rating = item.imdbRating {
             tokens.append(String(format: "★ %.1f", rating))
         }
         if let runtime = item.runtime?.nilIfBlank { tokens.append(runtime) }

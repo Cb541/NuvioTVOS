@@ -165,8 +165,8 @@ struct SettingsView: View {
         // Order and grouping mirror the Android rail: Account, Profiles, Appearance, Layout,
         // Content & Discovery, Integrations, Playback, Advanced, Tracking, About. Experience mode
         // is not a rail entry there either — it lives inside Advanced.
-        case account, profiles, appearance, layout, contentDiscovery, integrations, mediaServers,
-             playback, advanced, tracking, about
+        case account, profiles, appearance, layout, contentDiscovery, mediaServers,
+             playback, integrations, tracking, advanced, about
         var id: String { rawValue }
 
         var title: String {
@@ -627,6 +627,11 @@ struct LayoutSettingsContent: View {
 
             SettingsCard(title: L10n.text("settings.section.hero", fallback: "Hero")) {
                 SettingsToggle(title: L10n.text("settings.layout.hero_section", fallback: "Hero section"), systemImage: "rectangle.inset.filled", isOn: $layout.heroSectionEnabled)
+                SettingsToggle(title: L10n.text("settings.layout.hero_description_auto_scroll", fallback: "Auto-scroll descriptions"), isOn: $layout.heroDescriptionAutoScrollEnabled)
+                SettingsOptionRow(title: L10n.text("settings.layout.background_mode", fallback: "Background mode"),
+                                  subtitle: layout.homeBackgroundMode.summary, selection: $layout.homeBackgroundMode)
+                SettingsOptionRow(title: L10n.text("settings.layout.detail_background_mode", fallback: "Details background mode"),
+                                  subtitle: layout.detailBackgroundMode.summary, selection: $layout.detailBackgroundMode)
                 SettingsToggle(
                     title: L10n.text("settings.layout.fullscreen_backdrop", fallback: "Full-screen backdrop"),
                     subtitle: L10n.text("settings.layout.fullscreen_backdrop_subtitle", fallback: "Let the hero image fill the whole screen in Modern view"),
@@ -641,8 +646,10 @@ struct LayoutSettingsContent: View {
 
             SettingsCard(title: L10n.text("settings.section.sidebar", fallback: "Sidebar")) {
                 SettingsToggle(title: L10n.text("settings.layout.modern_sidebar", fallback: "Modern sidebar"), systemImage: "sidebar.leading", isOn: $layout.modernSidebarEnabled)
-                SettingsToggle(title: L10n.text("settings.layout.glass_blur", fallback: "Glass blur"), isOn: $layout.modernSidebarBlurEnabled)
-                SettingsToggle(title: L10n.text("settings.layout.collapsed_by_default", fallback: "Collapsed by default"), isOn: $layout.sidebarCollapsedByDefault)
+                SettingsOptionRow(title: L10n.text("settings.layout.glass_blur", fallback: "Modern Sidebar Blur"),
+                                  subtitle: layout.modernSidebarGlass.summary, selection: $layout.modernSidebarGlass)
+                SettingsOptionRow(title: L10n.text("settings.layout.sidebar_when_closed", fallback: "Sidebar when closed"),
+                                  selection: $layout.sidebarCollapsedStyle)
                 SettingsToggle(title: L10n.text("settings.layout.glass_side_panels", fallback: "Glass side panels"), isOn: $layout.glassSidePanelEnabled)
             }
 
@@ -653,8 +660,10 @@ struct LayoutSettingsContent: View {
                 SettingsStepperRow(title: L10n.text("settings.section.width", fallback: "Width"), value: $layout.posterCardWidthDp, range: 90...220, step: 2, format: { "\($0) dp" })
                 SettingsStepperRow(title: L10n.text("settings.section.height", fallback: "Height"), value: $layout.posterCardHeightDp, range: 120...330, step: 3, format: { "\($0) dp" })
                 SettingsStepperRow(title: L10n.text("settings.layout.corner_radius", fallback: "Corner radius"), value: $layout.posterCardCornerRadiusDp, range: 0...28, format: { "\($0) dp" })
-                SettingsToggle(title: L10n.text("settings.layout.show_labels", fallback: "Show labels"), subtitle: L10n.text("settings.layout.show_labels_subtitle", fallback: "Title and year under each poster"), isOn: $layout.posterLabelsEnabled)
+                SettingsToggle(title: L10n.text("settings.layout.show_labels", fallback: "Show labels"), subtitle: L10n.text("settings.layout.show_labels_subtitle", fallback: "Title and year under each poster"), isOn: $layout.labelsEnabledForSelectedLayout)
                 SettingsToggle(title: L10n.text("settings.layout.landscape_posters", fallback: "Landscape posters in Modern view"), isOn: $layout.modernLandscapePostersEnabled)
+                SettingsToggle(title: L10n.text("settings.layout.landscape_clearlogo", fallback: "Logos on landscape cards"), isOn: $layout.alwaysShowLandscapeClearlogo)
+                SettingsToggle(title: L10n.text("settings.layout.season_posters", fallback: "Season Posters"), isOn: $layout.detailSeasonPostersEnabled)
                 SettingsRow(
                     title: L10n.text("settings.layout.custom_poster", fallback: "Poster artwork"),
                     subtitle: L10n.text(
@@ -701,19 +710,7 @@ struct LayoutSettingsContent: View {
                 )
             }
 
-            SettingsCard(title: L10n.text("settings.layout.card_depth", fallback: "Card depth")) {
-                SettingsToggle(title: L10n.text("settings.layout.depth_effect", fallback: "Depth effect"), systemImage: "cube.transparent", isOn: $layout.cardDepthEnabled)
-                if layout.cardDepthEnabled {
-                    SettingsToggle(title: L10n.text("settings.section.posters", fallback: "Posters"), isOn: $layout.cardDepthPostersEnabled)
-                    SettingsToggle(title: L10n.text("settings.section.continue_watching", fallback: "Continue Watching"), isOn: $layout.cardDepthContinueWatchingEnabled)
-                    SettingsToggle(title: L10n.text("settings.layout.episode_cards", fallback: "Episode cards"), isOn: $layout.cardDepthEpisodeCardsEnabled)
-                    SettingsToggle(title: L10n.text("settings.section.cast", fallback: "Cast"), isOn: $layout.cardDepthCastEnabled)
-                    SettingsToggle(title: L10n.text("settings.section.trailers", fallback: "Trailers"), isOn: $layout.cardDepthTrailersEnabled)
-                    SettingsDecimalStepperRow(title: L10n.text("settings.layout.edge_strength", fallback: "Edge strength"), value: $layout.cardDepthEdgeStrength, range: 0...1, step: 0.05, format: { String(format: "%.0f%%", $0 * 100) })
-                    SettingsDecimalStepperRow(title: L10n.text("settings.layout.edge_coverage", fallback: "Edge coverage"), value: $layout.cardDepthEdgeCoverage, range: 0...1, step: 0.05, format: { String(format: "%.0f%%", $0 * 100) })
-                    SettingsDecimalStepperRow(title: L10n.text("settings.layout.sheen", fallback: "Sheen"), value: $layout.cardDepthSheenStrength, range: 0...1, step: 0.05, format: { String(format: "%.0f%%", $0 * 100) })
-                }
-            }
+            CardDepthSettingsSection(layout: layout)
 
             SettingsCard(title: L10n.text("settings.section.ratings", fallback: "Ratings")) {
                 SettingsOptionRow(title: L10n.text("settings.layout.on_home", fallback: "On Home"), selection: $layout.homeRatingsVisibility)
@@ -731,6 +728,7 @@ struct LayoutSettingsContent: View {
                     isOn: $layout.continueWatchingEnabled
                 )
                 SettingsOptionRow(title: L10n.text("settings.layout.card_style", fallback: "Card style"), selection: $layout.continueWatchingCardStyle)
+                SettingsOptionRow(title: L10n.text("settings.layout.cw_click_action", fallback: "On Select"), selection: $layout.continueWatchingClickAction)
                 SettingsOptionRow(title: L10n.text("settings.section.sort", fallback: "Sort"), selection: $layout.continueWatchingSortMode)
                 SettingsToggle(title: L10n.text("settings.layout.use_episode_thumbnails", fallback: "Use episode thumbnails"), isOn: $layout.useEpisodeThumbnailsInContinueWatching)
                 SettingsToggle(title: L10n.text("settings.layout.blur_next_up", fallback: "Blur next-up artwork"), subtitle: L10n.text("settings.layout.blur_next_up_subtitle", fallback: "Avoid spoilers in the rail"), isOn: $layout.blurContinueWatchingNextUp)

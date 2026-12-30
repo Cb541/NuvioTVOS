@@ -159,13 +159,17 @@ actor MDBListClient {
         let tmdb: FlexibleValue?
         let tvdb: FlexibleValue?
         let trakt: FlexibleValue?
+        let imdbid: FlexibleValue?
+        let tmdbid: FlexibleValue?
+        let tvdbid: FlexibleValue?
+        let traktid: FlexibleValue?
 
         var flattened: [String: String] {
             var out: [String: String] = [:]
-            if let value = imdb?.text { out["imdb"] = value }
-            if let value = tmdb?.text { out["tmdb"] = value }
-            if let value = tvdb?.text { out["tvdb"] = value }
-            if let value = trakt?.text { out["trakt"] = value }
+            if let value = imdb?.text ?? imdbid?.text { out["imdb"] = value }
+            if let value = tmdb?.text ?? tmdbid?.text { out["tmdb"] = value }
+            if let value = tvdb?.text ?? tvdbid?.text { out["tvdb"] = value }
+            if let value = trakt?.text ?? traktid?.text { out["trakt"] = value }
             return out
         }
     }
@@ -233,7 +237,7 @@ actor MDBListClient {
         }
         let (status, data) = try await IntegrationHTTP.postForm(
             "\(base)/oauth/device-authorization/",
-            fields: ["client_id": clientId, "scope": "write"]
+            fields: ["client_id": clientId, "scope": "read write"]
         )
         guard (200..<300).contains(status),
               let payload = try? JSONDecoder().decode(Response.self, from: data),
@@ -524,54 +528,92 @@ actor MDBListClient {
 
     // MARK: - Watched and resume points
 
-    /// `GET /sync/playback`. What Continue Watching reads when MDBList is the progress source.
-    func playback(token: String) async -> [PlaybackEntry] {
-        struct Entry: Decodable {
-            let id: Int?
-            let type: String?
-            let progress: Double?
-            let updated_at: String?
+    /// Decode both the documented nested episode response and older flat responses.
+    private struct PlaybackWireEntry: Decodable {
+        struct Media: Decodable {
+            let ids: IdsPayload?
+            let runtime: Int?
+        }
+        struct Episode: Decodable {
             let season: Int?
-            let episode: Int?
+            let number: Int?
             let runtime: Int?
-            let ids: IdsPayload?
-            let movie: MediaPayload?
-            let show: MediaPayload?
+            private enum CodingKeys: String, CodingKey { case season, number, runtime }
+            init(from decoder: Decoder) throws {
+                if let value = try? decoder.singleValueContainer().decode(Int.self) {
+                    season = nil; number = value; runtime = nil
+                } else {
+                    let c = try decoder.container(keyedBy: CodingKeys.self)
+                    season = try c.decodeIfPresent(Int.self, forKey: .season)
+                    number = try c.decodeIfPresent(Int.self, forKey: .number)
+                    runtime = try c.decodeIfPresent(Int.self, forKey: .runtime)
+                }
+            }
         }
-        struct MediaPayload: Decodable {
-            let ids: IdsPayload?
-            let runtime: Int?
-        }
-        struct Page: Decodable {
-            let items: [Entry]?
-            let playback: [Entry]?
-            var all: [Entry] { (items ?? []) + (playback ?? []) }
-        }
+        let id: Int?
+        let type: String?
+        let progress: Double?
+        let updated_at: String?
+        let paused_at: String?
+        let season: Int?
+        let episode: Episode?
+        let runtime: Int?
+        let ids: IdsPayload?
+        let movie: Media?
+        let show: Media?
 
-        let entries: [Entry]
-        if let array = try? await get("/sync/playback", token: token, as: [Entry].self) {
-            entries = array
-        } else if let page = try? await get("/sync/playback", token: token, as: Page.self) {
-            entries = page.all
-        } else {
-            return []
-        }
-
-        return entries.compactMap { entry in
-            let ids = (entry.ids ?? entry.movie?.ids ?? entry.show?.ids)?.flattened ?? [:]
-            guard let contentId = Self.contentId(from: ids) else { return nil }
-            let isMovie = entry.type?.lowercased() == "movie" || entry.movie != nil
+        var mapped: PlaybackEntry? {
+            guard let contentId = MDBListClient.contentId(from: (movie?.ids ?? show?.ids ?? ids)?.flattened ?? [:]),
+                  let progress, progress.isFinite else { return nil }
+            let isMovie = type?.lowercased() == "movie" || movie != nil
+            let resolvedSeason = episode?.season ?? season
+            let number = episode?.number
+            guard isMovie || (resolvedSeason != nil && number != nil) else { return nil }
             return PlaybackEntry(
-                contentId: contentId,
-                contentType: isMovie ? .movie : .series,
-                season: entry.season,
-                episode: entry.episode,
-                progressPercent: min(100, max(0, entry.progress ?? 0)),
-                runtimeMinutes: entry.runtime ?? entry.movie?.runtime ?? entry.show?.runtime,
-                updatedAt: Self.date(entry.updated_at),
-                playbackId: entry.id
+                contentId: contentId, contentType: isMovie ? .movie : .series,
+                season: isMovie ? nil : resolvedSeason, episode: isMovie ? nil : number,
+                progressPercent: min(100, max(0, progress)),
+                runtimeMinutes: isMovie ? (runtime ?? movie?.runtime) : (episode?.runtime ?? runtime),
+                updatedAt: MDBListClient.date(paused_at ?? updated_at), playbackId: id
             )
         }
+    }
+
+    private struct PlaybackWirePage: Decodable {
+        let items: [PlaybackWireEntry]?
+        let playback: [PlaybackWireEntry]?
+    }
+
+    nonisolated static func decodePlayback(_ data: Data) throws -> [PlaybackEntry] {
+        let decoder = JSONDecoder()
+        if let entries = try? decoder.decode([PlaybackWireEntry].self, from: data) {
+            return entries.compactMap(\.mapped)
+        }
+        let page = try decoder.decode(PlaybackWirePage.self, from: data)
+        guard let entries = page.items ?? page.playback else { throw URLError(.cannotParseResponse) }
+        return entries.compactMap(\.mapped)
+    }
+
+    func fetchPlayback(token: String) async throws -> [PlaybackEntry] {
+        // Decode the response once, rather than making a second request for a different shape.
+        struct Response: Decodable {
+            let entries: [PlaybackWireEntry]
+            init(from decoder: Decoder) throws {
+                if let rows = try? decoder.singleValueContainer().decode([PlaybackWireEntry].self) {
+                    entries = rows
+                } else {
+                    let page = try PlaybackWirePage(from: decoder)
+                    guard let rows = page.items ?? page.playback else { throw URLError(.cannotParseResponse) }
+                    entries = rows
+                }
+            }
+        }
+        let response = try await get("/sync/playback", token: token, as: Response.self)
+        return response.entries.compactMap(\.mapped)
+    }
+
+    func playback(token: String) async -> [PlaybackEntry] {
+        (try? await fetchPlayback(token: token)) ?? []
     }
 
     /// `DELETE /sync/playback/{id}`, the same spelling Trakt and Simkl use.
@@ -599,61 +641,72 @@ actor MDBListClient {
 // MARK: - Watched marks, writes and the scrobble
 
 extension MDBListClient {
-    /// `GET /sync/watched`. Read for the watched state rather than for Continue Watching, which
-    /// wants `/sync/playback` — a finished title has a watched row and no resume point.
-    func watched(token: String) async -> [WatchedEntry] {
-        struct Entry: Decodable {
-            let type: String?
-            let watched_at: String?
+    /// MDBList returns movie and episode groups, not a flat history array.
+    /// A show/season row does not establish which individual episodes have been watched.
+    private struct WatchedWirePage: Decodable {
+        struct Media: Decodable { let ids: IdsPayload? }
+        struct Episode: Decodable {
             let season: Int?
-            let episode: Int?
-            let ids: WatchedIds?
-            let movie: WatchedMedia?
-            let show: WatchedMedia?
+            let number: Int?
+            let show: Media?
         }
-        struct WatchedIds: Decodable {
-            let imdb: String?
-            let tmdb: Int64?
-            let tvdb: Int64?
-            let trakt: Int64?
-
-            var flattened: [String: String] {
-                var out: [String: String] = [:]
-                if let imdb = imdb?.nilIfBlank { out["imdb"] = imdb }
-                if let tmdb { out["tmdb"] = String(tmdb) }
-                if let tvdb { out["tvdb"] = String(tvdb) }
-                if let trakt { out["trakt"] = String(trakt) }
-                return out
+        struct Entry: Decodable {
+            let last_watched_at: String?
+            let watched_at: String?
+            let movie: Media?
+            let episode: Episode?
+            let show: Media?
+        }
+        struct Pagination: Decodable {
+            let offset: Int?
+            let limit: Int?
+            let has_more: Bool?
+        }
+        let movies: [Entry]?
+        let episodes: [Entry]?
+        let pagination: Pagination?
+        var entries: [WatchedEntry] {
+            let films = (movies ?? []).compactMap { row -> WatchedEntry? in
+                guard let id = MDBListClient.contentId(from: row.movie?.ids?.flattened ?? [:]),
+                      let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
+                return WatchedEntry(contentId: id, contentType: .movie, season: nil, episode: nil, watchedAt: date)
             }
+            let shows = (episodes ?? []).compactMap { row -> WatchedEntry? in
+                guard let e = row.episode, let season = e.season, let number = e.number,
+                      let id = MDBListClient.contentId(from: (e.show?.ids ?? row.show?.ids)?.flattened ?? [:]),
+                      let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
+                return WatchedEntry(contentId: id, contentType: .series, season: season, episode: number, watchedAt: date)
+            }
+            return films + shows
         }
-        struct WatchedMedia: Decodable { let ids: WatchedIds? }
-        struct Page: Decodable {
-            let items: [Entry]?
-            let watched: [Entry]?
-            var all: [Entry] { (items ?? []) + (watched ?? []) }
-        }
+    }
 
-        let entries: [Entry]
-        if let array = try? await get("/sync/watched", token: token, as: [Entry].self) {
-            entries = array
-        } else if let page = try? await get("/sync/watched", token: token, as: Page.self) {
-            entries = page.all
-        } else {
-            return []
-        }
+    nonisolated static func decodeWatchedHistory(_ data: Data) throws -> [WatchedEntry] {
+        let page = try JSONDecoder().decode(WatchedWirePage.self, from: data)
+        guard page.movies != nil || page.episodes != nil else { throw URLError(.cannotParseResponse) }
+        return page.entries
+    }
 
-        return entries.compactMap { entry in
-            let ids = (entry.ids ?? entry.movie?.ids ?? entry.show?.ids)?.flattened ?? [:]
-            guard let contentId = Self.contentId(from: ids) else { return nil }
-            let isMovie = entry.type?.lowercased() == "movie" || entry.movie != nil
-            return WatchedEntry(
-                contentId: contentId,
-                contentType: isMovie ? .movie : .series,
-                season: entry.season,
-                episode: entry.episode,
-                watchedAt: Self.date(entry.watched_at)
-            )
+    func fetchWatchedHistory(token: String) async throws -> [WatchedEntry] {
+        var offset = 0
+        var out: [WatchedEntry] = []
+        let limit = 1000
+        for _ in 0..<100 {
+            try Task.checkCancellation()
+            let page = try await get("/sync/watched", query: ["offset": String(offset), "limit": String(limit)],
+                                     token: token, as: WatchedWirePage.self)
+            guard page.movies != nil || page.episodes != nil else { throw URLError(.cannotParseResponse) }
+            out.append(contentsOf: page.entries)
+            guard page.pagination?.has_more == true else { return out }
+            let next = (page.pagination?.offset ?? offset) + (page.pagination?.limit ?? limit)
+            guard next > offset else { throw URLError(.cannotParseResponse) }
+            offset = next
         }
+        throw URLError(.cannotParseResponse)
+    }
+
+    func watched(token: String) async -> [WatchedEntry] {
+        (try? await fetchWatchedHistory(token: token)) ?? []
     }
 
     // MARK: Membership
@@ -679,48 +732,50 @@ extension MDBListClient {
         )
     }
 
-    /// `POST /sync/history` — a watched mark, or its removal.
-    ///
-    /// An episode is sent inside its show rather than on its own: MDBList keys episodes by their
-    /// *own* TMDB or TVDB id, which a Stremio addon does not publish, so the only reliable address
-    /// for one is the show plus season and episode numbers. That is upstream's `shows` group, and
-    /// the reason their `episodes` group is unreachable from here.
-    func setWatched(
-        contentId: String,
-        contentType: ContentType,
-        imdbId: String?,
-        season: Int?,
-        episode: Int?,
-        isWatched: Bool,
-        watchedAt: Date,
-        token: String
-    ) async -> Bool {
-        guard var ids = Self.requestIds(contentId: contentId, imdbId: imdbId) else { return false }
+    /// The watched API expects a nested ids object and the /sync/watched routes.
+    nonisolated static func watchedPayload(contentId: String, contentType: ContentType, imdbId: String?,
+                                            season: Int?, episode: Int?, isWatched: Bool, watchedAt: Date)
+        -> [String: [[String: AnyJSON]]]? {
+        guard let ids = requestIds(contentId: contentId, imdbId: imdbId) else { return nil }
         let stamp = ISO8601DateFormatter().string(from: watchedAt)
-
-        if contentType == .series, let season, let episode {
-            ids["seasons"] = .array([
-                .object([
-                    "number": .number(Double(season)),
-                    "episodes": .array([
-                        .object(isWatched
-                            ? ["number": .number(Double(episode)), "watched_at": .string(stamp)]
-                            : ["number": .number(Double(episode))])
-                    ])
-                ])
-            ])
-            return await post(
-                isWatched ? "/sync/history" : "/sync/history/remove",
-                body: ["shows": [ids]], token: token
-            )
+        var item: [String: AnyJSON] = ["ids": .object(ids)]
+        if contentType == .series {
+            if let season, let episode {
+                var ep: [String: AnyJSON] = ["number": .number(Double(episode))]
+                if isWatched { ep["watched_at"] = .string(stamp) }
+                item["seasons"] = .array([.object([
+                    "number": .number(Double(season)), "episodes": .array([.object(ep)])
+                ])])
+            } else if season != nil || episode != nil {
+                return nil
+            } else if isWatched {
+                item["watched_at"] = .string(stamp)
+            }
+            return ["shows": [item]]
         }
+        if isWatched { item["watched_at"] = .string(stamp) }
+        return ["movies": [item]]
+    }
 
-        if isWatched { ids["watched_at"] = .string(stamp) }
-        let group = contentType == .movie ? "movies" : "shows"
-        return await post(
-            isWatched ? "/sync/history" : "/sync/history/remove",
-            body: [group: [ids]], token: token
-        )
+    func setWatched(contentId: String, contentType: ContentType, imdbId: String?,
+                    season: Int?, episode: Int?, isWatched: Bool, watchedAt: Date,
+                    token: String) async -> Bool {
+        guard let body = Self.watchedPayload(contentId: contentId, contentType: contentType,
+                                               imdbId: imdbId, season: season, episode: episode,
+                                               isWatched: isWatched, watchedAt: watchedAt) else { return false }
+        let path = isWatched ? "/sync/watched" : "/sync/watched/remove"
+        struct Receipt: Decodable {
+            let updated: [String: Int]?
+            let removed: [String: Int]?
+        }
+        do {
+            let receipt = try await IntegrationHTTP.post(
+                base + path, headers: headers(token: token), json: body, as: Receipt.self)
+            return (isWatched ? receipt.updated : receipt.removed)?.values.contains(where: { $0 > 0 }) == true
+        } catch {
+            log.error("MDBList watched update failed.")
+            return false
+        }
     }
 
     // MARK: Scrobble
@@ -792,19 +847,17 @@ extension MDBListClient {
         return await post("/scrobble/clear", object: body, token: token)
     }
 
-    private static func scrobbleBody(
+    nonisolated static func scrobbleBody(
         contentId: String, contentType: ContentType, imdbId: String?, season: Int?, episode: Int?
     ) -> [String: AnyJSON]? {
         guard let ids = requestIds(contentId: contentId, imdbId: imdbId) else { return nil }
-        var body: [String: AnyJSON] = [
-            "type": .string(contentType == .movie ? "movie" : "show"),
-            "ids": .object(ids)
-        ]
-        if contentType == .series, let season, let episode {
-            body["season"] = .number(Double(season))
-            body["episode"] = .number(Double(episode))
+        if contentType == .series {
+            guard let season, let episode else { return nil }
+            return ["show": .object(["ids": .object(ids), "season": .object([
+                "number": .number(Double(season)), "episode": .object(["number": .number(Double(episode))])
+            ])])]
         }
-        return body
+        return ["movie": .object(["ids": .object(ids)])]
     }
 
     // MARK: Ratings
