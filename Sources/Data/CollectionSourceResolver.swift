@@ -26,7 +26,7 @@ enum CollectionSourceResolver {
             case .addonMissing(let id):
                 return "The addon this folder uses is not installed: \(id)."
             case .catalogMissing:
-                return "This catalog is no longer listed by the installed addon. Select it again in Collections settings."
+                return "The saved catalog could not be matched to the installed addon. Refresh your addons and retry this folder."
             case .requiredGenreMissing:
                 return "This catalog requires a genre. Edit its source in Collections settings to choose one."
             case .catalogRequestFailed:
@@ -61,31 +61,132 @@ enum CollectionSourceResolver {
 
     // MARK: Addon catalogues
 
-    /// Manifest IDs can be shared by independently configured installations. Match the full
-    /// catalog identity, including its raw type, before choosing the installation.
+    // Synced folders may contain an older catalog reference, an uppercase type, a UI
+    // display label instead of an ID, or the type suffix within the saved catalog ID.
+    // Resolve against the installed manifest, never by sending the stale string over the wire.
+    private static func normalized(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func matchingAddonFamily(_ left: String, _ right: String) -> Bool {
+        let a = normalized(left), b = normalized(right)
+        if a == b { return true }
+        let short = a.count < b.count ? a : b
+        let long = a.count < b.count ? b : a
+        guard long.hasPrefix(short + ".") else { return false }
+        // Some configured installations append a generated instance identifier to the same
+        // manifest ID. Do not treat arbitrary namespace prefixes as the same addon.
+        let suffix = String(long.dropFirst(short.count + 1))
+        return suffix.range(of: #"^[0-9a-f]{6,}(?:-[0-9a-f]+)*$"#, options: .regularExpression) != nil
+    }
+
     static func resolveAddonCatalog(
         _ source: AddonCollectionSource,
         in addons: [Addon]
     ) -> (addon: Addon, catalog: CatalogDescriptor)? {
-        for addon in addons where addon.enabled && addon.id == source.addonId {
-            if let catalog = addon.catalogs.first(where: {
-                $0.id == source.catalogId && $0.apiType == source.type
-            }) {
-                return (addon, catalog)
-            }
+        typealias Match = (addon: Addon, catalog: CatalogDescriptor)
+        let installed = addons.filter { $0.enabled }
+        let exactAddons = installed.filter { normalized($0.id) == normalized(source.addonId) }
+        let sameFamily = installed.filter {
+            normalized($0.id) != normalized(source.addonId) && matchingAddonFamily($0.id, source.addonId)
         }
-        return nil
+        let savedId = normalized(source.catalogId)
+        let savedType = normalized(source.type)
+        guard !savedId.isEmpty else { return nil }
+
+        func unique(_ matches: [Match]) -> Match? {
+            // Duplicate configurations of the same catalog have the same manifest ID.
+            // Keep the viewer's addon order for those; never guess between different
+            // catalogs or different configured addon families.
+            let identities = Set(matches.map {
+                "\($0.addon.id)|\($0.catalog.descriptorKey)"
+            })
+            return identities.count == 1 ? matches.first : nil
+        }
+
+        func candidatesFor(_ candidates: [Addon], allowDisplayName: Bool) -> [Match] {
+            let catalogs: [Match] = candidates.flatMap { addon in
+                addon.catalogs.map { (addon: addon, catalog: $0) }
+            }
+            // Exact wire identity first; retain the existing behavior for duplicate installs.
+            let exact = catalogs.filter {
+                $0.catalog.id == source.catalogId && $0.catalog.apiType == source.type
+            }
+            if !exact.isEmpty { return exact }
+
+            let sameId = catalogs.filter { normalized($0.catalog.id) == savedId }
+            let matchingType = sameId.filter { normalized($0.catalog.apiType) == savedType }
+            if !matchingType.isEmpty { return matchingType }
+            // If a catalog changed type, a unique unchanged ID is still the same catalog.
+            // If both types exist, the old reference is ambiguous and must not be guessed.
+            if !sameId.isEmpty { return sameId }
+
+            // Recognize old composite keys and display labels with a type suffix. Scope
+            // this to the same addon and require an unambiguous manifest match.
+            let composite = catalogs.filter { match in
+                let id = normalized(match.catalog.id)
+                let type = normalized(match.catalog.apiType)
+                let name = normalized(match.catalog.name)
+                // Older sources can also preserve the type in front of the catalog ID
+                // or display name rather than behind it. Only match a complete candidate,
+                // not a partial title, and keep the unique-match requirement.
+                func typedAliases(_ value: String, _ label: String) -> [String] {
+                    guard !label.isEmpty else { return [] }
+                    return [
+                        "\(label)|\(value)", "\(value)|\(label)",
+                        "\(label):\(value)", "\(value):\(label)",
+                        "\(label): \(value)", "\(value): \(label)",
+                        "\(label) : \(value)", "\(value) : \(label)",
+                        "\(label)_\(value)", "\(value)_\(label)",
+                        "\(label)/\(value)", "\(value)/\(label)",
+                        "\(label) \(value)", "\(value) \(label)",
+                        "\(label) · \(value)", "\(value) · \(label)",
+                        "\(label) • \(value)", "\(value) • \(label)",
+                        "\(label) - \(value)", "\(value) - \(label)",
+                        "[\(label)] \(value)", "(\(label)) \(value)", "\(value) (\(label))"
+                    ]
+                }
+                var aliases = typedAliases(id, type) + typedAliases(id, savedType)
+                if allowDisplayName {
+                    aliases += [name] + typedAliases(name, type) + typedAliases(name, savedType)
+                }
+                return aliases.contains(savedId)
+            }
+            let preferred = composite.filter { normalized($0.catalog.apiType) == savedType }
+            return !preferred.isEmpty ? preferred : composite
+        }
+
+        let localCandidates = candidatesFor(exactAddons, allowDisplayName: true)
+        if !localCandidates.isEmpty { return unique(localCandidates) }
+        // A stale instance ID can still refer to a catalog on the current installation.
+        // Never use a display-name-only match across different manifest IDs.
+        return unique(candidatesFor(sameFamily, allowDisplayName: false))
     }
 
-    /// Match Discover's default for required genres, including for previously saved sources.
+    /// Match Discover's default for required genres, including previously saved sources.
     static func effectiveGenre(_ savedGenre: String?, catalog: CatalogDescriptor) -> String? {
-        if let genre = savedGenre?.nilIfBlank,
-           genre.caseInsensitiveCompare("none") != .orderedSame || catalog.genreOptions.contains(genre) {
-            return genre
+        let options = catalog.genreOptions.filter { $0.nilIfBlank != nil }
+        if let genre = savedGenre?.nilIfBlank {
+            if let option = options.first(where: { normalized($0) == normalized(genre) }) {
+                return option
+            }
+            // An unadvertised type marker is not a genre. Preserve all other explicit
+            // filters, including add-ons that accept genres not advertised in the manifest.
+            if normalized(genre) != normalized(catalog.apiType)
+                && normalized(genre) != "none" {
+                return genre
+            }
         }
         guard catalog.requiresGenre else { return nil }
-        return catalog.genreOptions.first(where: { $0.nilIfBlank != nil })
-            ?? catalog.extra.first(where: { $0.name == "genre" })?.defaultValue?.nilIfBlank
+        return options.first ?? catalog.extra.first(where: { normalized($0.name) == "genre" })?.defaultValue?.nilIfBlank
+    }
+
+    static func browseExtras(for catalog: CatalogDescriptor, savedGenre: String?) -> [(String, String)] {
+        var extras = catalog.requiredExtraDefaults.filter { normalized($0.0) != "genre" }
+        if let genre = effectiveGenre(savedGenre, catalog: catalog) {
+            extras.append(("genre", genre))
+        }
+        return extras
     }
 
     private static func addonItems(
@@ -96,19 +197,15 @@ enum CollectionSourceResolver {
     ) async -> Page {
         // Android keys these by manifest id, and so does `Addon.id`, so the two apps agree on
         // what a source points at even though the base URLs differ per installation.
-        guard addons.enabledAddons.contains(where: { $0.id == source.addonId }) else {
-            return Page(unavailable: .addonMissing(source.addonId))
-        }
         guard let resolved = resolveAddonCatalog(source, in: addons.enabledAddons) else {
-            return Page(unavailable: .catalogMissing)
+            let installed = addons.enabledAddons.contains { matchingAddonFamily($0.id, source.addonId) }
+            return Page(unavailable: installed ? .catalogMissing : .addonMissing(source.addonId))
         }
         let catalog = resolved.catalog
         let declaredPageSize = catalog.pageSize.flatMap { $0 > 0 ? $0 : nil }
 
-        var extras: [(String, String)] = []
-        if let genre = effectiveGenre(source.genre, catalog: catalog) {
-            extras.append(("genre", genre))
-        } else if catalog.requiresGenre {
+        let extras = browseExtras(for: catalog, savedGenre: source.genre)
+        if catalog.requiresGenre && !extras.contains(where: { normalized($0.0) == "genre" }) {
             return Page(unavailable: .requiredGenreMissing)
         }
 

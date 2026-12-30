@@ -30,7 +30,39 @@ final class CollectionSourceResolverTests: XCTestCase {
         let found = CollectionSourceResolver.resolveAddonCatalog(source, in: [first, second])
         XCTAssertEqual(found?.addon.baseUrl, second.baseUrl)
         XCTAssertEqual(found?.catalog.apiType, "custom")
-        XCTAssertNil(CollectionSourceResolver.resolveAddonCatalog(source, in: [first]))
+        XCTAssertEqual(CollectionSourceResolver.resolveAddonCatalog(source, in: [first])?.catalog.apiType, "movie")
+    }
+
+    func testTypePrefixedAndDisplayLabelReferencesResolve() {
+        let installed = addon(url: "https://example.invalid", catalogs: [catalog()])
+        for savedId in ["custom shared", "custom Example", "custom:shared",
+                        "CUSTOM · Example", "shared (custom)", "custom : Example", "custom_shared", " SHARED "] {
+            let source = AddonCollectionSource(addonId: "example.addon", type: " CUSTOM ", catalogId: savedId, genre: nil)
+            let found = CollectionSourceResolver.resolveAddonCatalog(source, in: [installed])
+            XCTAssertEqual(found?.catalog.id, "shared", savedId)
+            XCTAssertEqual(found?.catalog.apiType, "custom", savedId)
+        }
+    }
+
+    func testAmbiguousCatalogIDsAreNotGuessed() {
+        let installed = addon(url: "https://example.invalid", catalogs: [catalog(type: "movie"), catalog(type: "series")])
+        let source = AddonCollectionSource(addonId: "example.addon", type: "legacy", catalogId: "shared", genre: nil)
+        XCTAssertNil(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed]))
+    }
+
+    func testStaleConfiguredInstanceCanResolveButUnrelatedAddonCannot() {
+        var installed = addon(url: "https://example.invalid", catalogs: [catalog()])
+        installed.id = "example.addon.a1234bc-123"
+        let source = AddonCollectionSource(addonId: "example.addon", type: "custom", catalogId: "shared", genre: nil)
+        XCTAssertEqual(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed])?.addon.id, installed.id)
+        installed.id = "example.addon.unrelated"
+        XCTAssertNil(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed]))
+    }
+
+    func testStaleTypeMarkerIsNotSentAsGenre() {
+        XCTAssertNil(CollectionSourceResolver.effectiveGenre("custom", catalog: catalog()))
+        XCTAssertEqual(CollectionSourceResolver.effectiveGenre("custom", catalog: catalog(required: true)), "First")
+        XCTAssertEqual(CollectionSourceResolver.effectiveGenre(" second ", catalog: catalog(required: true)), "Second")
     }
 
     func testCustomTypeNotAppendedToDisplayTitle() {

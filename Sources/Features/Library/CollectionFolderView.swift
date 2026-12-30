@@ -21,8 +21,21 @@ final class CollectionFolderViewModel {
         var id: String { source.id }
     }
 
+    struct LoadKey: Hashable {
+        let folderId: String
+        let sources: [CollectionSource]
+        let addons: [Addon]
+
+        init(folder: CollectionFolder, addons: [Addon]) {
+            folderId = folder.id
+            sources = folder.sources
+            self.addons = addons
+        }
+    }
+
     private(set) var tabs: [Tab] = []
-    private var loadedFolderId: String?
+    private var loadedKey: LoadKey?
+    private var generation = UUID()
 
     /// Every source's items in one list, de-duplicated. Backs the "All" tab.
     var combined: [MetaPreview] {
@@ -39,17 +52,23 @@ final class CollectionFolderViewModel {
 
     var isLoading: Bool { tabs.contains(where: \.isLoading) }
 
-    func load(folder: CollectionFolder, addons: AddonStore, settings: AppSettings) async {
-        guard loadedFolderId != folder.id else { return }
-        loadedFolderId = folder.id
+    func load(folder: CollectionFolder, addons: AddonStore, settings: AppSettings, force: Bool = false) async {
+        let key = LoadKey(folder: folder, addons: addons.enabledAddons)
+        guard force || loadedKey != key else { return }
+        loadedKey = key
+        generation = UUID()
         tabs = folder.sources.enumerated().map { index, source in
             Tab(source: source, title: source.title?.nilIfBlank ?? Self.fallbackTitle(source, index: index, addons: addons))
         }
         // First pages in parallel: a folder with four sources should not take four round trips
         // before it draws anything.
+        let initialGeneration = generation
         await withTaskGroup(of: Void.self) { group in
             for tab in tabs {
-                group.addTask { @MainActor in await self.loadMore(tab.id, addons: addons, settings: settings) }
+                group.addTask { @MainActor in
+                    guard self.generation == initialGeneration, !Task.isCancelled else { return }
+                    await self.loadMore(tab.id, addons: addons, settings: settings)
+                }
             }
         }
     }
@@ -59,6 +78,7 @@ final class CollectionFolderViewModel {
               !tabs[index].isLoading, tabs[index].hasMore
         else { return }
 
+        let requestGeneration = generation
         tabs[index].isLoading = true
         let nextPage = tabs[index].page + 1
         let sourceOffset = tabs[index].sourceOffset
@@ -71,14 +91,20 @@ final class CollectionFolderViewModel {
         )
 
         // The array may have been replaced while this was in flight.
-        guard let current = tabs.firstIndex(where: { $0.id == tabId }) else { return }
+        guard generation == requestGeneration,
+              let current = tabs.firstIndex(where: { $0.id == tabId }) else { return }
         tabs[current].isLoading = false
+        if Task.isCancelled {
+            loadedKey = nil
+            return
+        }
         tabs[current].page = nextPage
         tabs[current].sourceOffset += page.items.count
         tabs[current].unavailable = page.unavailable
         tabs[current].hasMore = page.hasMore
         var seen = Set(tabs[current].items.map(\.rowKey))
-        tabs[current].items += page.items.filter { seen.insert($0.rowKey).inserted }
+        let additions = page.items.filter { seen.insert($0.rowKey).inserted }
+        tabs[current].items += additions
     }
 
     /// An addon source carries no title of its own — the catalogue's own name is the honest one.
@@ -109,11 +135,17 @@ struct CollectionFolderView: View {
 
     @State private var model = CollectionFolderViewModel()
     @State private var selectedTab = 0
+    @State private var isRetrying = false
     @FocusState private var focusedGridItem: String?
     @State private var lastFocusedGridItem: String?
 
     private var folder: CollectionFolder? {
         collections.folder(id: request.folderId)?.folder
+    }
+
+    private var loadKey: CollectionFolderViewModel.LoadKey? {
+        guard let folder else { return nil }
+        return .init(folder: folder, addons: addons.enabledAddons)
     }
 
     /// `FOLLOW_LAYOUT` defers to the viewer's home layout — grid means the tabbed grid, the two
@@ -144,12 +176,7 @@ struct CollectionFolderView: View {
                 header
 
                 if viewMode == .rows, let reason = model.blockingReason {
-                    EmptyStateView(
-                        systemImage: "exclamationmark.triangle",
-                        title: L10n.text("collection.empty", fallback: "Nothing to show"),
-                        message: reason.message
-                    )
-                    .frame(height: dp(320))
+                    emptyCatalog(message: reason.message)
                 } else if viewMode == .rows && !model.isLoading && model.combined.isEmpty && !model.tabs.isEmpty {
                     emptyCatalog(message: "This folder returned no titles.")
                 } else if viewMode == .rows {
@@ -163,7 +190,7 @@ struct CollectionFolderView: View {
         }
         .scrollClipDisabled()
         .background(background)
-        .task {
+        .task(id: loadKey) {
             guard let folder else { return }
             await model.load(folder: folder, addons: addons, settings: settings)
         }
@@ -300,12 +327,26 @@ struct CollectionFolderView: View {
     }
 
     private func emptyCatalog(message: String) -> some View {
-        EmptyStateView(
-            systemImage: "square.grid.2x2",
-            title: L10n.text("collection.empty", fallback: "Nothing to show"),
-            message: message
-        )
-        .frame(height: dp(320))
+        VStack(spacing: NuvioTheme.spacing.md) {
+            EmptyStateView(
+                systemImage: "square.grid.2x2",
+                title: L10n.text("collection.empty", fallback: "Nothing to show"),
+                message: message
+            )
+            .frame(height: dp(260))
+            NuvioChip(label: isRetrying ? "Refreshing catalogs…" : "Retry catalogs", isSelected: false) {
+                guard !isRetrying else { return }
+                isRetrying = true
+                Task {
+                    defer { isRetrying = false }
+                    await addons.refreshAll(force: true)
+                    guard let folder else { return }
+                    await model.load(folder: folder, addons: addons, settings: settings, force: true)
+                }
+            }
+            .disabled(isRetrying)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private var visibleTab: CollectionFolderViewModel.Tab? {
