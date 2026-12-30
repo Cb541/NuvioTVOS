@@ -157,7 +157,7 @@ struct TrackingSettingsContent: View {
             SettingsCard(
                 title: "MDBList",
                 footnote: """
-                Create an application at mdblist.com/preferences and paste its client id. Your \
+                Create a Public / Native App at mdblist.com/developer/ and paste its client id. Your \
                 watchlist and static lists then appear in the Library, and playback can be \
                 reported back. The ratings key above is separate: an account serves those too, \
                 but a key you have already pasted keeps priority.
@@ -170,6 +170,11 @@ struct TrackingSettingsContent: View {
                             ?? L10n.text("settings.integrations.mdblist_account", fallback: "MDBList account"),
                         tint: colors.success
                     )
+                    if tracking.mdbListRefreshToken.isEmpty {
+                        Text("MDBList did not provide a refresh token. Reconnect when this sign-in expires.")
+                            .nuvioText(NuvioTextStyles.bodyCompact)
+                            .foregroundStyle(colors.textSecondary)
+                    }
                     SettingsInfoRow(title: "Watch synchronization",
                                     value: settings.effectiveWatchProgressSource == .mdblist ? "Enabled" : "Not selected")
                     SettingsRow(
@@ -301,20 +306,17 @@ struct TrackingSettingsContent: View {
         mdbListTask = Task {
             do {
                 let code = try await MDBListClient.shared.startDeviceAuth(clientId: clientId)
+                try Task.checkCancellation()
                 mdbListCode = code
                 mdbListStatus = L10n.text("settings.integrations.waiting_approval", fallback: "Waiting for approval…")
 
-                let tokens = await MDBListClient.shared.pollForToken(
+                let tokens = try await MDBListClient.shared.pollForToken(
                     deviceCode: code.deviceCode,
                     clientId: clientId,
                     interval: code.interval,
                     expiresIn: code.expiresIn
                 )
-                guard let tokens else {
-                    mdbListCode = nil
-                    mdbListStatus = L10n.text("settings.integrations.code_expired", fallback: "The code expired or was declined. Try again.")
-                    return
-                }
+                try Task.checkCancellation()
                 MDBListSession.store(tokens, in: tracking)
                 tracking.mdbListUsername = await MDBListClient.shared.username(
                     token: tokens.accessToken
@@ -322,6 +324,7 @@ struct TrackingSettingsContent: View {
                 mdbListCode = nil
                 mdbListStatus = nil
             } catch {
+                guard !Task.isCancelled else { return }
                 mdbListCode = nil
                 mdbListStatus = error.localizedDescription
             }

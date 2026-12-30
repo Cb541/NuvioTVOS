@@ -54,4 +54,39 @@ final class MDBListBackportTests: XCTestCase {
         let episodes = try XCTUnwrap(seasons.first?["episodes"] as? [[String: Any]])
         XCTAssertEqual(episodes.first?["number"] as? Int, 2)
     }
+
+    func testDevicePollingReportsRejectedClientInsteadOfExpiredCode() {
+        let response = Data(#"{"error":"invalid_client"}"#.utf8)
+        guard case .failed(.invalidClient) = MDBListClient.devicePollResult(status: 401, data: response)
+        else { return XCTFail("Expected client configuration error") }
+    }
+
+    func testDevicePollingSeparatesPendingAndExpiry() {
+        let pending = Data(#"{"error":"authorization_pending"}"#.utf8)
+        guard case .pending = MDBListClient.devicePollResult(status: 400, data: pending)
+        else { return XCTFail("Pending approval is not an expiry") }
+        let expired = Data(#"{"error":"expired_token"}"#.utf8)
+        guard case .failed(.expired) = MDBListClient.devicePollResult(status: 400, data: expired)
+        else { return XCTFail("Expected genuine expiration") }
+    }
+
+    func testDevicePollingRecognizesCommaSeparatedScopes() {
+        let response = Data(#"{"access_token":"test","refresh_token":"test-refresh","token_type":"Bearer","scope":"read,write","expires_in":3600}"#.utf8)
+        guard case .authorized(let tokens) = MDBListClient.devicePollResult(status: 200, data: response)
+        else { return XCTFail("Expected valid token receipt") }
+        XCTAssertEqual(tokens.expiresIn, 3600)
+    }
+    func testDevicePollingAcceptsPublicClientTokenWithArrayScopes() {
+        let response = Data(#"{"access_token":"test","token_type":"Bearer","scope":["read","write"],"expires_in":"3600"}"#.utf8)
+        guard case .authorized(let tokens) = MDBListClient.devicePollResult(status: 200, data: response)
+        else { return XCTFail("Expected usable access-only token") }
+        XCTAssertEqual(tokens.refreshToken, "")
+        XCTAssertEqual(tokens.expiresIn, 3600)
+    }
+
+    func testDevicePollingDoesNotDiscardReadOnlyGrantAsExpired() {
+        let response = Data(#"{"access_token":"test","scope":"read"}"#.utf8)
+        guard case .failed(.invalidTokenResponse) = MDBListClient.devicePollResult(status: 200, data: response)
+        else { return XCTFail("Expected missing write permission error") }
+    }
 }

@@ -46,8 +46,7 @@ actor MDBListClient {
     struct Tokens: Sendable {
         let accessToken: String
         let refreshToken: String
-        /// Seconds from issue. MDBList's access tokens expire, unlike Simkl's, so the refresh is
-        /// not optional here.
+        /// Seconds from issue. A viewer with no refresh token must reconnect when it expires.
         let expiresIn: Int
     }
 
@@ -273,38 +272,100 @@ actor MDBListClient {
         return components.url?.absoluteString
     }
 
-    /// Polls `/oauth/token/` until the viewer approves the code, honouring MDBList's own pacing.
-    ///
-    /// `slow_down` widens the interval rather than being treated as a failure — polling through it
-    /// is how a client gets rate-limited off the flow entirely.
-    func pollForToken(
-        deviceCode: String, clientId: String, interval: Int, expiresIn: Int
-    ) async -> Tokens? {
-        let deadline = Date().addingTimeInterval(TimeInterval(expiresIn))
-        var wait = max(interval, 1)
-        while Date() < deadline {
-            try? await Task.sleep(for: .seconds(wait))
-            if Task.isCancelled { return nil }
-            guard let (status, data) = try? await IntegrationHTTP.postForm(
-                "\(base)/oauth/token/",
-                fields: [
-                    "client_id": clientId,
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                    "device_code": deviceCode,
-                    "scope": "write"
-                ]
-            ) else { continue }
+    /// A genuine expiry, a denied request, and a rejected OAuth client need different advice.
+    enum DeviceAuthFailure: LocalizedError, Equatable, Sendable {
+        case expired, denied, invalidClient, invalidScope, invalidGrant, unsupportedGrant
+        case invalidTokenResponse
+        case http(Int)
+        case unreachable
 
-            if (200..<300).contains(status), let tokens = Self.tokens(from: data) { return tokens }
-            switch Self.errorCode(in: data) {
-            case "slow_down": wait = min(wait + 5, 3_600)
-            case "authorization_pending", nil: break
-            // `access_denied` and `expired_token` are answers, not hiccups: continuing to poll
-            // after either would keep the code on screen until it timed out on its own.
-            default: return nil
+        var errorDescription: String? {
+            switch self {
+            case .expired: return "MDBList reports that the pairing code expired. Try a fresh code."
+            case .denied: return "MDBList authorization was declined."
+            case .invalidClient: return "MDBList rejected the client ID. Register a Public / Native App, not a Confidential Web App."
+            case .invalidScope: return "MDBList rejected the requested permissions. Allow read and write access."
+            case .invalidGrant: return "MDBList rejected this device code. Confirm the same client ID is being used and request a new code."
+            case .unsupportedGrant: return "MDBList rejected device-code authorization. Check that the application is registered as a Public / Native App."
+            case .invalidTokenResponse: return "MDBList approved the request but returned an incomplete token or insufficient write permissions."
+            case .http(let status): return "MDBList sign-in failed (HTTP \(status))."
+            case .unreachable: return "Unable to reach MDBList during pairing. Check your connection and try again."
             }
         }
-        return nil
+    }
+
+    enum DevicePollResult: Sendable {
+        case authorized(Tokens)
+        case pending
+        case backOff
+        case retry
+        case failed(DeviceAuthFailure)
+    }
+
+    nonisolated static func devicePollResult(status: Int, data: Data) -> DevicePollResult {
+        let error = errorCode(in: data)?.lowercased()
+        if error == "slow_down" || status == 429 { return .backOff }
+        if error == "authorization_pending" { return .pending }
+        if (200..<300).contains(status) {
+            guard let tokens = tokens(from: data) else { return .failed(.invalidTokenResponse) }
+            return .authorized(tokens)
+        }
+        if (500..<600).contains(status) || status == 0 { return .retry }
+        switch error {
+        case "expired_token", "device_code_expired": return .failed(.expired)
+        case "access_denied", "authorization_declined": return .failed(.denied)
+        case "invalid_client", "unauthorized_client", "invalid_client_id": return .failed(.invalidClient)
+        case "invalid_scope": return .failed(.invalidScope)
+        case "invalid_grant", "invalid_device_code": return .failed(.invalidGrant)
+        case "unsupported_grant_type": return .failed(.unsupportedGrant)
+        default: return .failed(.http(status))
+        }
+    }
+
+    /// The authorization request supplies scopes. Per RFC 8628, the token request sends the
+    /// issued device code, grant type and public client identifier, without changing the grant.
+    func pollForToken(
+        deviceCode: String, clientId: String, interval: Int, expiresIn: Int
+    ) async throws -> Tokens {
+        let deadline = Date().addingTimeInterval(TimeInterval(max(0, expiresIn)))
+        var wait = min(max(interval, 1), 3_600)
+        var networkUnavailable = false
+        while Date() < deadline {
+            let remaining = deadline.timeIntervalSinceNow
+            try await Task.sleep(for: .seconds(min(Double(wait), max(0, remaining))))
+            try Task.checkCancellation()
+            guard Date() < deadline else { break }
+
+            let response: (status: Int, data: Data)
+            do {
+                response = try await IntegrationHTTP.postForm(
+                    "\(base)/oauth/token/",
+                    fields: [
+                        "client_id": clientId,
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                        "device_code": deviceCode
+                    ]
+                )
+            } catch {
+                try Task.checkCancellation()
+                networkUnavailable = true
+                wait = min(wait + 5, 3_600)
+                continue
+            }
+            try Task.checkCancellation()
+            switch Self.devicePollResult(status: response.status, data: response.data) {
+            case .authorized(let tokens): return tokens
+            case .pending: networkUnavailable = false
+            case .backOff:
+                networkUnavailable = false
+                wait = min(wait + 5, 3_600)
+            case .retry:
+                networkUnavailable = true
+                wait = min(wait + 5, 3_600)
+            case .failed(let error): throw error
+            }
+        }
+        throw networkUnavailable ? DeviceAuthFailure.unreachable : DeviceAuthFailure.expired
     }
 
     /// What a refresh attempt established. Only `.rejected` means the session is over: a timeout,
@@ -355,27 +416,50 @@ actor MDBListClient {
     }
 
     static func tokens(from data: Data, fallbackRefreshToken: String? = nil) -> Tokens? {
+        struct Scopes: Decodable {
+            let values: [String]
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if let text = try? container.decode(String.self) {
+                    values = text.split(whereSeparator: { $0.isWhitespace || $0 == "," }).map(String.init)
+                } else {
+                    values = try container.decode([String].self)
+                }
+            }
+        }
+        struct Lifetime: Decodable {
+            let seconds: Int
+            init(from decoder: Decoder) throws {
+                let container = try decoder.singleValueContainer()
+                if let number = try? container.decode(Int.self), number > 0 { seconds = number }
+                else if let text = try? container.decode(String.self), let number = Int(text), number > 0 { seconds = number }
+                else { throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid token lifetime") }
+            }
+        }
         struct Response: Decodable {
             let access_token: String?
             let refresh_token: String?
             let token_type: String?
-            let scope: String?
-            let expires_in: Int?
+            let scope: Scopes?
+            let expires_in: Lifetime?
         }
         guard let payload = try? JSONDecoder().decode(Response.self, from: data),
-              let access = payload.access_token?.nilIfBlank,
-              let refresh = payload.refresh_token?.nilIfBlank ?? fallbackRefreshToken?.nilIfBlank
+              let access = payload.access_token?.nilIfBlank
         else { return nil }
         if let type = payload.token_type, type.caseInsensitiveCompare("Bearer") != .orderedSame {
             return nil
         }
-        // A token issued without `write` cannot do what this account was connected for, and
-        // finding that out at the first watchlist change would look like the write failing.
+        // Reject explicitly read-only receipts. An omitted scope means the issued scope is the
+        // requested grant. Accept either the OAuth space-separated string or a list of scopes.
         if let scope = payload.scope,
-           !scope.split(whereSeparator: \.isWhitespace).contains("write") {
+           !scope.values.map({ $0.lowercased() }).contains("write") {
             return nil
         }
-        return Tokens(accessToken: access, refreshToken: refresh, expiresIn: payload.expires_in ?? 3_600)
+        // Some public-client grants do not include a refresh token. The access token remains
+        // usable until expiry; MDBListSession will require a reconnect rather than pretending
+        // to renew it. On a refresh, preserve the previously issued refresh token if omitted.
+        let refresh = payload.refresh_token?.nilIfBlank ?? fallbackRefreshToken?.nilIfBlank ?? ""
+        return Tokens(accessToken: access, refreshToken: refresh, expiresIn: payload.expires_in?.seconds ?? 3_600)
     }
 
     static func errorCode(in data: Data) -> String? {
