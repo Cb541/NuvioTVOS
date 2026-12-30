@@ -57,7 +57,7 @@ struct SidebarScaffold<Content: View>: View {
     /// over the column without moving a single focusable frame. See `bleedingLeading`.
     private var contentLeadingOffset: CGFloat {
         guard isModernSidebar else { return NuvioTheme.components.sidebar.expandedWidth }
-        guard isExpanded else { return settings.layout.sidebarHidden ? 0 : railColumnWidth }
+        guard isExpanded else { return settings.layout.sidebarCollapsedStyle == .hidden ? 0 : railColumnWidth }
         return max(NuvioTheme.layout.sidebarContentOffset, railColumnWidth)
     }
 
@@ -243,7 +243,6 @@ struct SidebarScaffold<Content: View>: View {
             if !isExpanded { isExpanded = true }
             return
         }
-        // `sidebar_collapsed_by_default` off means the panel starts — and stays — open.
         // The sidebar now always begins collapsed; the viewer chooses an icon rail or hidden mode.
         guard !isDismissing else { return }
         // Focus arriving on the pill — via LEFT — is what opens the panel. Focus leaving is not

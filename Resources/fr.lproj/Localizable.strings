@@ -1387,7 +1387,7 @@
 "settings.integrations.mdblist_rating_order" = "Ordre des notes";
 "settings.integrations.mdblist_rating_order_sub" = "Les trois premières notes activées et disponibles s’affichent dans la vedette.";
 "settings.integrations.tmdb_collections" = "Collections";
-"settings.integrations.tmdb_season_posters" = "Season posters";
+"settings.integrations.tmdb_season_posters" = "Affiches des saisons";
 "settings.layout.background_mode" = "Mode d’arrière-plan";
 "settings.layout.cw_click_action" = "À la sélection";
 "settings.layout.detail_background_mode" = "Arrière-plan de la fiche";

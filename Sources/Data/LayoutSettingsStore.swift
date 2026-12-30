@@ -69,12 +69,12 @@ final class LayoutSettingsStore: PreferenceStore {
     /// brings the menu in. tvOS-only, so it lives under its own key rather than stretching
     /// Android's boolean.
     var sidebarHidden: Bool {
-        get { bool("sidebar_hidden", default: true) }
+        get { bool("sidebar_hidden", default: sidebarCollapsedByDefault) }
         set { setBool("sidebar_hidden", newValue) }
     }
 
-    /// The choice the settings screen offers. Android's `sidebar_collapsed_by_default` is not
-    /// read on tvOS any more — see `SidebarScaffold.updateExpansion`.
+    /// The choice the settings screen offers. Preserve the previous collapsed default until
+    /// the viewer picks a specific closed style.
     var sidebarCollapsedStyle: SidebarCollapsedStyle {
         get { sidebarHidden ? .hidden : .icons }
         set { sidebarHidden = newValue == .hidden }
