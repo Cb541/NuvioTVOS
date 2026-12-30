@@ -629,14 +629,15 @@ struct Stream: Codable, Hashable, Identifiable, Sendable {
     var displayDescription: String? { description ?? title }
 
     var stableKey: String {
-        [
+        let components: [String] = [
             addonName,
             url ?? infoHash ?? ytId ?? externalUrl ?? "",
             fileIdx.map(String.init) ?? "",
             name ?? "", title ?? "", description ?? "", quality ?? "",
             (sources ?? []).joined(separator: "|"),
             String(occurrence)
-        ].joined(separator: "\u{0}") + (serverTarget.map { "\u{0}" + $0.key } ?? "")
+        ]
+        return components.joined(separator: "\u{0}") + (serverTarget.map { "\u{0}" + $0.key } ?? "")
     }
 }
 

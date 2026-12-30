@@ -43,6 +43,8 @@ jobs:
       - name: Build unsigned archive
         run: |
           rm -rf build
+          mkdir -p build
+          set -o pipefail
 
           xcodebuild archive \
             -project NuvioTVOS.xcodeproj \
@@ -53,7 +55,7 @@ jobs:
             -archivePath build/NuvioTVOS.xcarchive \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY=""
+            CODE_SIGN_IDENTITY="" 2>&1 | tee build/xcodebuild.log
 
       - name: Package unsigned IPA
         run: |
@@ -78,3 +80,12 @@ jobs:
           path: build/NuvioTVOS-1.0.37-unsigned.ipa
           if-no-files-found: error
           retention-days: 30
+
+      - name: Upload compiler diagnostics if build fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tvOS-build-diagnostics
+          path: build/xcodebuild.log
+          if-no-files-found: ignore
+          retention-days: 7
