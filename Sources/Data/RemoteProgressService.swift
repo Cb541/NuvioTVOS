@@ -192,7 +192,7 @@ final class RemoteProgressService {
             for id in RemoteResumePointRemoval.sessions(
                 in: sessions, contentId: contentId, season: season, episode: episode
             ) {
-                await MDBListClient.shared.deletePlayback(id: id, token: token)
+                _ = await MDBListClient.shared.deletePlayback(id: id, token: token)
             }
             // The resume point and the scrobble session are separate records: deleting one and
             // leaving the other means the next sync writes the row back. Same defect Simkl's

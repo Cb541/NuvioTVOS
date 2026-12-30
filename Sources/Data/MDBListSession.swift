@@ -19,7 +19,7 @@ import Foundation
 enum MDBListSession {
     /// Refresh this far before the stated expiry. A token that dies mid-request is the failure
     /// this margin exists to avoid, and MDBList's tokens last an hour.
-    static let refreshMargin: TimeInterval = 120
+    nonisolated static let refreshMargin: TimeInterval = 120
 
     /// - Returns: a token good for the next call, or `nil` if the viewer is not connected or the
     ///   session could not be renewed.

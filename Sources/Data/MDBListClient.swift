@@ -763,7 +763,7 @@ extension MDBListClient {
     /// `MDBLIST_MIN_PROGRESS_QUERY_KEY`, as a query on the action's path.
     nonisolated static func scrobblePath(_ action: ScrobbleAction, minProgress: Int?) -> String {
         guard let minProgress else { return "/v2/scrobble/\(action.rawValue)" }
-        return "/v2/scrobble/\(action.rawValue)?min_progress=\(SimklCompletion.minProgress(Double(minProgress)))"
+        return "/v2/scrobble/\(action.rawValue)?min_progress=\(min(100, max(50, minProgress)))"
     }
 
     /// Upstream's `MDBLIST_SCROBBLE_APP_NAME`, sent as theirs is.
