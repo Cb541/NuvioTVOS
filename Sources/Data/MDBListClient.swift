@@ -146,7 +146,8 @@ actor MDBListClient {
             if let value = try? container.decode(String.self) { text = value.nilIfBlank; return }
             if let value = try? container.decode(Int64.self) { text = String(value); return }
             if let value = try? container.decode(Double.self) {
-                text = value.rounded() == value ? String(Int64(value)) : String(value)
+                if let integer = Int64(exactly: value) { text = String(integer) }
+                else { text = String(value) }
                 return
             }
             text = nil
@@ -222,9 +223,19 @@ actor MDBListClient {
 
     // MARK: - Device authorisation
 
-    /// `POST /oauth/device-authorization/`. Asks for the `write` scope outright: every write this
-    /// client makes needs it, and a read-only token would fail at the first watchlist change
-    /// rather than at sign-in, which is the worse place to discover it.
+    /// MDBList's Device Code App flow uses the "write" scope for full account access,
+    /// including reads. Match the documented request exactly.
+    nonisolated static func deviceAuthorizationFields(clientId: String) -> [String: String] {
+        ["client_id": clientId.trimmingCharacters(in: .whitespacesAndNewlines), "scope": "write"]
+    }
+
+    nonisolated static func deviceTokenFields(deviceCode: String, clientId: String) -> [String: String] {
+        [
+            "client_id": clientId.trimmingCharacters(in: .whitespacesAndNewlines),
+            "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+            "device_code": deviceCode
+        ]
+    }
     func startDeviceAuth(clientId: String) async throws -> DeviceCode {
         struct Response: Decodable {
             let device_code: String?
@@ -236,14 +247,19 @@ actor MDBListClient {
         }
         let (status, data) = try await IntegrationHTTP.postForm(
             "\(base)/oauth/device-authorization/",
-            fields: ["client_id": clientId, "scope": "read write"]
+            fields: Self.deviceAuthorizationFields(clientId: clientId)
         )
-        guard (200..<300).contains(status),
-              let payload = try? JSONDecoder().decode(Response.self, from: data),
+        guard (200..<300).contains(status) else {
+            switch Self.devicePollResult(status: status, data: data) {
+            case .failed(let failure): throw failure
+            default: throw DeviceAuthFailure.http(status)
+            }
+        }
+        guard let payload = try? JSONDecoder().decode(Response.self, from: data),
               let deviceCode = payload.device_code?.nilIfBlank,
               let userCode = payload.user_code?.nilIfBlank,
               let verification = Self.verificationURL(payload.verification_uri)
-        else { throw StremioError.http(status, "\(base)/oauth/device-authorization/") }
+        else { throw DeviceAuthFailure.invalidDeviceResponse }
 
         let complete = Self.verificationURL(payload.verification_uri_complete)
             ?? "\(verification)?user_code=\(userCode.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? userCode)"
@@ -252,7 +268,7 @@ actor MDBListClient {
             userCode: userCode,
             verificationURL: verification,
             verificationURLComplete: complete,
-            expiresIn: payload.expires_in ?? 600,
+            expiresIn: payload.expires_in ?? 300,
             interval: min(max(payload.interval ?? 5, 1), 3_600)
         )
     }
@@ -275,7 +291,7 @@ actor MDBListClient {
     /// A genuine expiry, a denied request, and a rejected OAuth client need different advice.
     enum DeviceAuthFailure: LocalizedError, Equatable, Sendable {
         case expired, denied, invalidClient, invalidScope, invalidGrant, unsupportedGrant
-        case invalidTokenResponse
+        case invalidTokenResponse, invalidDeviceResponse
         case http(Int)
         case unreachable
 
@@ -283,10 +299,11 @@ actor MDBListClient {
             switch self {
             case .expired: return "MDBList reports that the pairing code expired. Try a fresh code."
             case .denied: return "MDBList authorization was declined."
-            case .invalidClient: return "MDBList rejected the client ID. Register a Public / Native App, not a Confidential Web App."
-            case .invalidScope: return "MDBList rejected the requested permissions. Allow read and write access."
+            case .invalidClient: return "MDBList rejected the client ID. Use the Client ID of a Device Code App registered at mdblist.com/developer/."
+            case .invalidScope: return "MDBList rejected the requested write scope, which is needed for watch synchronization."
             case .invalidGrant: return "MDBList rejected this device code. Confirm the same client ID is being used and request a new code."
-            case .unsupportedGrant: return "MDBList rejected device-code authorization. Check that the application is registered as a Public / Native App."
+            case .unsupportedGrant: return "MDBList rejected device-code authorization. Check that the application is registered as a Device Code App."
+            case .invalidDeviceResponse: return "MDBList returned an incomplete pairing response. Try again."
             case .invalidTokenResponse: return "MDBList approved the request but returned an incomplete token or insufficient write permissions."
             case .http(let status): return "MDBList sign-in failed (HTTP \(status))."
             case .unreachable: return "Unable to reach MDBList during pairing. Check your connection and try again."
@@ -340,11 +357,7 @@ actor MDBListClient {
             do {
                 response = try await IntegrationHTTP.postForm(
                     "\(base)/oauth/token/",
-                    fields: [
-                        "client_id": clientId,
-                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                        "device_code": deviceCode
-                    ]
+                    fields: Self.deviceTokenFields(deviceCode: deviceCode, clientId: clientId)
                 )
             } catch {
                 try Task.checkCancellation()
@@ -612,11 +625,113 @@ actor MDBListClient {
 
     // MARK: - Watched and resume points
 
+    enum SyncEndpoint: String, Sendable {
+        case history = "watched history"
+        case playback = "resume points"
+
+        var path: String {
+            switch self {
+            case .history: return "/sync/watched"
+            case .playback: return "/sync/playback"
+            }
+        }
+    }
+
+    enum SyncFailure: LocalizedError, Sendable {
+        case http(SyncEndpoint, Int)
+        case response(SyncEndpoint)
+        case network(SyncEndpoint)
+        case pagination(SyncEndpoint)
+
+        var isUnauthorized: Bool {
+            if case .http(_, 401) = self { return true }
+            return false
+        }
+
+        var errorDescription: String? {
+            switch self {
+            case .http(let endpoint, let code):
+                let advice: String
+                switch code {
+                case 401: advice = "account token rejected; reconnect if needed"
+                case 403: advice = "access not permitted"
+                case 429: advice = "rate limit reached; retry later"
+                case 500...599: advice = "MDBList server error; retry later"
+                default: advice = "request rejected"
+                }
+                return "\(endpoint.rawValue): HTTP \(code) (\(advice))"
+            case .response(let endpoint):
+                return "\(endpoint.rawValue): unexpected response format"
+            case .network(let endpoint):
+                return "\(endpoint.rawValue): connection failed"
+            case .pagination(let endpoint):
+                return "\(endpoint.rawValue): pagination did not complete"
+            }
+        }
+    }
+
+    /// Fetch directly for sync so HTTP failures, decoding errors and pagination headers are
+    /// distinguishable. Never display or log the bearer token or remote response body.
+    private func syncPage<T: Decodable>(
+        _ endpoint: SyncEndpoint, query: [String: String] = [:], token: String, as type: T.Type
+    ) async throws -> (value: T, nextCursor: String?) {
+        var components = URLComponents(string: base + endpoint.path)
+        if !query.isEmpty {
+            components?.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            if let encoded = components?.percentEncodedQuery {
+                components?.percentEncodedQuery = encoded.replacingOccurrences(of: "+", with: "%2B")
+            }
+        }
+        guard let url = components?.url else { throw SyncFailure.response(endpoint) }
+        var request = URLRequest(url: url)
+        for (key, value) in headers(token: token) {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        let data: Data
+        let response: URLResponse
+        do {
+            (data, response) = try await IntegrationHTTP.session.data(for: request)
+        } catch {
+            try Task.checkCancellation()
+            throw SyncFailure.network(endpoint)
+        }
+        try Task.checkCancellation()
+        guard let http = response as? HTTPURLResponse else { throw SyncFailure.network(endpoint) }
+        guard (200..<300).contains(http.statusCode) else {
+            throw SyncFailure.http(endpoint, http.statusCode)
+        }
+        do {
+            return (try JSONDecoder().decode(T.self, from: data),
+                    http.value(forHTTPHeaderField: "X-Next-Cursor")?.nilIfBlank)
+        } catch {
+            throw SyncFailure.response(endpoint)
+        }
+    }
+
+    /// Some rows use nullable or differing number representations. Decode each independently:
+    /// a single malformed item must not discard hundreds of otherwise valid watched entries.
+    private struct SyncRows<Row: Decodable>: Decodable {
+        let rows: [Row]
+
+        init(from decoder: Decoder) throws {
+            var array = try decoder.unkeyedContainer()
+            var result: [Row] = []
+            var count = 0
+            while !array.isAtEnd {
+                let row = try array.superDecoder()
+                count += 1
+                if let value = try? Row(from: row) { result.append(value) }
+            }
+            guard count == 0 || !result.isEmpty else { throw URLError(.cannotParseResponse) }
+            rows = result
+        }
+    }
+
     /// Decode both the documented nested episode response and older flat responses.
     private struct PlaybackWireEntry: Decodable {
         struct Media: Decodable {
             let ids: IdsPayload?
-            let runtime: Int?
+            let runtime: FlexibleValue?
         }
         struct Episode: Decodable {
             let season: Int?
@@ -624,76 +739,78 @@ actor MDBListClient {
             let runtime: Int?
             private enum CodingKeys: String, CodingKey { case season, number, runtime }
             init(from decoder: Decoder) throws {
-                if let value = try? decoder.singleValueContainer().decode(Int.self) {
-                    season = nil; number = value; runtime = nil
+                if let value = try? FlexibleValue(from: decoder), let numberValue = value.text.flatMap(Int.init) {
+                    season = nil; number = numberValue; runtime = nil
                 } else {
                     let c = try decoder.container(keyedBy: CodingKeys.self)
-                    season = try c.decodeIfPresent(Int.self, forKey: .season)
-                    number = try c.decodeIfPresent(Int.self, forKey: .number)
-                    runtime = try c.decodeIfPresent(Int.self, forKey: .runtime)
+                    season = (try? c.decode(FlexibleValue.self, forKey: .season))?.text.flatMap(Int.init)
+                    number = (try? c.decode(FlexibleValue.self, forKey: .number))?.text.flatMap(Int.init)
+                    runtime = (try? c.decode(FlexibleValue.self, forKey: .runtime))?.text.flatMap(Int.init)
                 }
             }
         }
-        let id: Int?
+        let id: FlexibleValue?
         let type: String?
-        let progress: Double?
+        let progress: FlexibleValue?
+        let progress_at_update: FlexibleValue?
         let updated_at: String?
         let paused_at: String?
-        let season: Int?
+        let updated_at_ts: FlexibleValue?
+        let season: FlexibleValue?
         let episode: Episode?
-        let runtime: Int?
+        let runtime: FlexibleValue?
         let ids: IdsPayload?
         let movie: Media?
         let show: Media?
 
         var mapped: PlaybackEntry? {
             guard let contentId = MDBListClient.contentId(from: (movie?.ids ?? show?.ids ?? ids)?.flattened ?? [:]),
-                  let progress, progress.isFinite else { return nil }
+                  let progress = (progress?.text ?? progress_at_update?.text).flatMap(Double.init),
+                  progress.isFinite else { return nil }
             let isMovie = type?.lowercased() == "movie" || movie != nil
-            let resolvedSeason = episode?.season ?? season
+            let resolvedSeason = episode?.season ?? season?.text.flatMap(Int.init)
             let number = episode?.number
             guard isMovie || (resolvedSeason != nil && number != nil) else { return nil }
+            let minutes = runtime?.text.flatMap(Int.init)
+            let timestamp = MDBListClient.date(paused_at ?? updated_at)
+                ?? updated_at_ts?.text.flatMap(Double.init).flatMap { value in
+                    value.isFinite && value > 0 ? Date(timeIntervalSince1970: value) : nil
+                }
             return PlaybackEntry(
                 contentId: contentId, contentType: isMovie ? .movie : .series,
                 season: isMovie ? nil : resolvedSeason, episode: isMovie ? nil : number,
                 progressPercent: min(100, max(0, progress)),
-                runtimeMinutes: isMovie ? (runtime ?? movie?.runtime) : (episode?.runtime ?? runtime),
-                updatedAt: MDBListClient.date(paused_at ?? updated_at), playbackId: id
+                runtimeMinutes: isMovie ? (minutes ?? movie?.runtime?.text.flatMap(Int.init)) : (episode?.runtime ?? minutes),
+                updatedAt: timestamp, playbackId: id?.text.flatMap(Int.init)
             )
         }
     }
 
     private struct PlaybackWirePage: Decodable {
-        let items: [PlaybackWireEntry]?
-        let playback: [PlaybackWireEntry]?
+        let items: SyncRows<PlaybackWireEntry>?
+        let playback: SyncRows<PlaybackWireEntry>?
+    }
+
+    private struct PlaybackResponse: Decodable {
+        let entries: [PlaybackWireEntry]
+        init(from decoder: Decoder) throws {
+            if let rows = try? SyncRows<PlaybackWireEntry>(from: decoder) {
+                entries = rows.rows
+            } else {
+                let page = try PlaybackWirePage(from: decoder)
+                guard let rows = page.items ?? page.playback else { throw URLError(.cannotParseResponse) }
+                entries = rows.rows
+            }
+        }
     }
 
     nonisolated static func decodePlayback(_ data: Data) throws -> [PlaybackEntry] {
-        let decoder = JSONDecoder()
-        if let entries = try? decoder.decode([PlaybackWireEntry].self, from: data) {
-            return entries.compactMap(\.mapped)
-        }
-        let page = try decoder.decode(PlaybackWirePage.self, from: data)
-        guard let entries = page.items ?? page.playback else { throw URLError(.cannotParseResponse) }
-        return entries.compactMap(\.mapped)
+        try JSONDecoder().decode(PlaybackResponse.self, from: data).entries.compactMap(\.mapped)
     }
 
     func fetchPlayback(token: String) async throws -> [PlaybackEntry] {
-        // Decode the response once, rather than making a second request for a different shape.
-        struct Response: Decodable {
-            let entries: [PlaybackWireEntry]
-            init(from decoder: Decoder) throws {
-                if let rows = try? decoder.singleValueContainer().decode([PlaybackWireEntry].self) {
-                    entries = rows
-                } else {
-                    let page = try PlaybackWirePage(from: decoder)
-                    guard let rows = page.items ?? page.playback else { throw URLError(.cannotParseResponse) }
-                    entries = rows
-                }
-            }
-        }
-        let response = try await get("/sync/playback", token: token, as: Response.self)
-        return response.entries.compactMap(\.mapped)
+        let response = try await syncPage(.playback, token: token, as: PlaybackResponse.self)
+        return response.value.entries.compactMap(\.mapped)
     }
 
     func playback(token: String) async -> [PlaybackEntry] {
@@ -730,8 +847,8 @@ extension MDBListClient {
     private struct WatchedWirePage: Decodable {
         struct Media: Decodable { let ids: IdsPayload? }
         struct Episode: Decodable {
-            let season: Int?
-            let number: Int?
+            let season: FlexibleValue?
+            let number: FlexibleValue?
             let show: Media?
         }
         struct Entry: Decodable {
@@ -742,51 +859,118 @@ extension MDBListClient {
             let show: Media?
         }
         struct Pagination: Decodable {
-            let offset: Int?
-            let limit: Int?
+            let offset: FlexibleValue?
+            let limit: FlexibleValue?
             let has_more: Bool?
+            let next_cursor: String?
         }
-        let movies: [Entry]?
-        let episodes: [Entry]?
+        let movies: SyncRows<Entry>?
+        let episodes: SyncRows<Entry>?
+        let shows: SyncRows<Entry>?
+        let seasons: SyncRows<Entry>?
         let pagination: Pagination?
+        // A page with only series/season summaries is valid, but it never proves that
+        // any particular episode was watched. Do not turn summary rows into watched marks.
+        var isRecognized: Bool { movies != nil || episodes != nil || shows != nil || seasons != nil }
         var entries: [WatchedEntry] {
-            let films = (movies ?? []).compactMap { row -> WatchedEntry? in
+            let films = (movies?.rows ?? []).compactMap { row -> WatchedEntry? in
                 guard let id = MDBListClient.contentId(from: row.movie?.ids?.flattened ?? [:]),
                       let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
                 return WatchedEntry(contentId: id, contentType: .movie, season: nil, episode: nil, watchedAt: date)
             }
-            let shows = (episodes ?? []).compactMap { row -> WatchedEntry? in
-                guard let e = row.episode, let season = e.season, let number = e.number,
+            let episodeEntries = (episodes?.rows ?? []).compactMap { row -> WatchedEntry? in
+                guard let e = row.episode, let season = e.season?.text.flatMap(Int.init),
+                      let number = e.number?.text.flatMap(Int.init),
                       let id = MDBListClient.contentId(from: (e.show?.ids ?? row.show?.ids)?.flattened ?? [:]),
                       let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
                 return WatchedEntry(contentId: id, contentType: .series, season: season, episode: number, watchedAt: date)
             }
-            return films + shows
+            return films + episodeEntries
         }
     }
 
     nonisolated static func decodeWatchedHistory(_ data: Data) throws -> [WatchedEntry] {
         let page = try JSONDecoder().decode(WatchedWirePage.self, from: data)
-        guard page.movies != nil || page.episodes != nil else { throw URLError(.cannotParseResponse) }
+        guard page.isRecognized else { throw URLError(.cannotParseResponse) }
         return page.entries
     }
 
-    func fetchWatchedHistory(token: String) async throws -> [WatchedEntry] {
-        var offset = 0
-        var out: [WatchedEntry] = []
-        let limit = 1000
-        for _ in 0..<100 {
-            try Task.checkCancellation()
-            let page = try await get("/sync/watched", query: ["offset": String(offset), "limit": String(limit)],
-                                     token: token, as: WatchedWirePage.self)
-            guard page.movies != nil || page.episodes != nil else { throw URLError(.cannotParseResponse) }
-            out.append(contentsOf: page.entries)
-            guard page.pagination?.has_more == true else { return out }
-            let next = (page.pagination?.offset ?? offset) + (page.pagination?.limit ?? limit)
-            guard next > offset else { throw URLError(.cannotParseResponse) }
-            offset = next
+    /// Follow the current cursor-based API, with backward compatibility for offset pages.
+    /// Keep cursors opaque and reject repetition rather than repeatedly fetching the same page.
+    nonisolated static func nextHistoryQuery(
+        paginationData: Data, headerCursor: String? = nil, previous: [String: String]
+    ) throws -> [String: String]? {
+        let page = try JSONDecoder().decode(WatchedWirePage.self, from: paginationData)
+        return try historyContinuation(page, headerCursor: headerCursor, previous: previous)
+    }
+
+    private nonisolated static func historyContinuation(
+        _ page: WatchedWirePage, headerCursor: String?, previous: [String: String]
+    ) throws -> [String: String]? {
+        let limit = previous["limit"] ?? "1000"
+        if let next = page.pagination?.next_cursor?.nilIfBlank ?? headerCursor?.nilIfBlank {
+            guard next != previous["cursor"] else { throw SyncFailure.pagination(.history) }
+            return ["cursor": next, "limit": limit]
         }
-        throw URLError(.cannotParseResponse)
+        guard page.pagination?.has_more == true else { return nil }
+        // Only fall back to offset when the server explicitly supplied old pagination fields.
+        // Do not restart cursor pagination at zero after a cursor has been consumed.
+        let offset = page.pagination?.offset?.text.flatMap(Int.init) ?? previous["offset"].flatMap(Int.init) ?? 0
+        guard previous["cursor"] == nil,
+              let count = page.pagination?.limit?.text.flatMap(Int.init) ?? Int(limit),
+              offset >= 0, count > 0, offset <= Int.max - count
+        else { throw SyncFailure.pagination(.history) }
+        let next = offset + count
+        guard next > (previous["offset"].flatMap(Int.init) ?? 0) else { throw SyncFailure.pagination(.history) }
+        return ["offset": String(next), "limit": limit]
+    }
+
+    func fetchWatchedHistory(token: String) async throws -> [WatchedEntry] {
+        var query = ["limit": "1000"]
+        var out: [WatchedEntry] = []
+        var visited = Set<String>()
+        for _ in 0..<200 {
+            try Task.checkCancellation()
+            let response = try await syncPage(.history, query: query, token: token, as: WatchedWirePage.self)
+            let page = response.value
+            guard page.isRecognized else { throw SyncFailure.response(.history) }
+            out.append(contentsOf: page.entries)
+            guard let next = try Self.historyContinuation(page, headerCursor: response.nextCursor, previous: query)
+            else { return out }
+            let identity = next["cursor"].map { "cursor:\($0)" } ?? "offset:\(next["offset"] ?? "")"
+            guard visited.insert(identity).inserted else { throw SyncFailure.pagination(.history) }
+            query = next
+        }
+        throw SyncFailure.pagination(.history)
+    }
+
+    struct SyncSnapshot: Sendable {
+        let playback: Result<[PlaybackEntry], SyncFailure>
+        let history: Result<[WatchedEntry], SyncFailure>
+
+        var bothUnauthorized: Bool {
+            guard case .failure(let playbackError) = playback,
+                  case .failure(let historyError) = history else { return false }
+            return playbackError.isUnauthorized && historyError.isUnauthorized
+        }
+    }
+
+    private func syncPlaybackResult(token: String) async -> Result<[PlaybackEntry], SyncFailure> {
+        do { return .success(try await fetchPlayback(token: token)) }
+        catch let failure as SyncFailure { return .failure(failure) }
+        catch { return .failure(.network(.playback)) }
+    }
+
+    private func syncHistoryResult(token: String) async -> Result<[WatchedEntry], SyncFailure> {
+        do { return .success(try await fetchWatchedHistory(token: token)) }
+        catch let failure as SyncFailure { return .failure(failure) }
+        catch { return .failure(.network(.history)) }
+    }
+
+    func syncSnapshot(token: String) async -> SyncSnapshot {
+        async let playback = syncPlaybackResult(token: token)
+        async let history = syncHistoryResult(token: token)
+        return await SyncSnapshot(playback: playback, history: history)
     }
 
     func watched(token: String) async -> [WatchedEntry] {

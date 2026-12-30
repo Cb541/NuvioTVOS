@@ -55,6 +55,64 @@ final class MDBListBackportTests: XCTestCase {
         XCTAssertEqual(episodes.first?["number"] as? Int, 2)
     }
 
+    func testDeviceAuthorizationUsesDocumentedScopeAndClientID() {
+        XCTAssertEqual(MDBListClient.deviceAuthorizationFields(clientId: " example-id\n"),
+                       ["client_id": "example-id", "scope": "write"])
+        XCTAssertEqual(MDBListClient.deviceTokenFields(deviceCode: "issued-code", clientId: " example-id "),
+                       ["client_id": "example-id",
+                        "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
+                        "device_code": "issued-code"])
+    }
+
+    func testHistoryCursorAndHeaderContinuation() throws {
+        let cursor = Data(#"{"movies":[],"episodes":[],"pagination":{"limit":1000,"next_cursor":"next+cursor"}}"#.utf8)
+        XCTAssertEqual(try MDBListClient.nextHistoryQuery(paginationData: cursor, previous: ["limit":"1000"]),
+                       ["limit":"1000","cursor":"next+cursor"])
+        let empty = Data(#"{"movies":[],"episodes":[],"pagination":{"limit":1000,"next_cursor":null}}"#.utf8)
+        XCTAssertNil(try MDBListClient.nextHistoryQuery(paginationData: empty, previous: ["limit":"1000","cursor":"old"]))
+        XCTAssertEqual(try MDBListClient.nextHistoryQuery(paginationData: empty, headerCursor: "header", previous: ["limit":"1000"]),
+                       ["limit":"1000","cursor":"header"])
+        XCTAssertThrowsError(try MDBListClient.nextHistoryQuery(paginationData: cursor, previous: ["cursor":"next+cursor","limit":"1000"]))
+    }
+
+    func testHistoryOffsetCompatibilityAndSummaryOnlyPage() throws {
+        let old = Data(#"{"movies":[],"episodes":[],"pagination":{"offset":0,"limit":1000,"has_more":true}}"#.utf8)
+        XCTAssertEqual(try MDBListClient.nextHistoryQuery(paginationData: old, previous: ["limit":"1000"]),
+                       ["limit":"1000","offset":"1000"])
+        let summary = Data(#"{"shows":[{"show":{"ids":{"tmdb":42}},"last_watched_at":"2025-01-02T03:04:05Z"}],"seasons":[]}"#.utf8)
+        XCTAssertTrue(try MDBListClient.decodeWatchedHistory(summary).isEmpty)
+        XCTAssertThrowsError(try MDBListClient.decodeWatchedHistory(Data(#"{"error":"invalid token"}"#.utf8)))
+    }
+
+    func testPlaybackAcceptsNumericStringsAndSkipsMalformedRow() throws {
+        let data = Data(#"[{"id":"12","type":"episode","progress":"37.5","runtime":"50","episode":{"season":"2","number":"4"},"show":{"ids":{"tmdb":12345}}},42]"#.utf8)
+        let rows = try MDBListClient.decodePlayback(data)
+        let item = try XCTUnwrap(rows.first)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(item.progressPercent, 37.5)
+        XCTAssertEqual(item.runtimeMinutes, 50)
+        XCTAssertEqual(item.season, 2)
+        XCTAssertEqual(item.episode, 4)
+        XCTAssertEqual(item.playbackId, 12)
+    }
+
+    func testHistoryAcceptsNumericStringEpisodeNumbers() throws {
+        let data = Data(#"{"episodes":[{"last_watched_at":"2025-01-02T03:04:05Z","episode":{"season":"2","number":"4","show":{"ids":{"tmdb":12345}}}},42]}"#.utf8)
+        let rows = try MDBListClient.decodeWatchedHistory(data)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows.first?.season, 2)
+        XCTAssertEqual(rows.first?.episode, 4)
+    }
+
+    func testSyncSnapshotKeepsIndependentOutcomes() {
+        let partial = MDBListClient.SyncSnapshot(playback: .failure(.http(.playback, 403)), history: .success([]))
+        XCTAssertFalse(partial.bothUnauthorized)
+        XCTAssertNoThrow(try partial.history.get())
+        let unauthorized = MDBListClient.SyncSnapshot(playback: .failure(.http(.playback, 401)),
+                                                      history: .failure(.http(.history, 401)))
+        XCTAssertTrue(unauthorized.bothUnauthorized)
+    }
+
     func testDevicePollingReportsRejectedClientInsteadOfExpiredCode() {
         let response = Data(#"{"error":"invalid_client"}"#.utf8)
         guard case .failed(.invalidClient) = MDBListClient.devicePollResult(status: 401, data: response)

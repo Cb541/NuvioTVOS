@@ -157,7 +157,7 @@ struct TrackingSettingsContent: View {
             SettingsCard(
                 title: "MDBList",
                 footnote: """
-                Create a Public / Native App at mdblist.com/developer/ and paste its client id. Your \
+                Create a Device Code App at mdblist.com/developer/ (no redirect URI or client secret). Paste its Client ID. Your \
                 watchlist and static lists then appear in the Library, and playback can be \
                 reported back. The ratings key above is separate: an account serves those too, \
                 but a key you have already pasted keeps priority.
@@ -299,7 +299,7 @@ struct TrackingSettingsContent: View {
     /// Device authorisation, the same shape as Trakt's: MDBList hands back a short code, the
     /// viewer types it on mdblist.com, and this polls until they have.
     private func startMDBListAuth() {
-        let clientId = tracking.mdbListClientId.trimmingCharacters(in: .whitespaces)
+        let clientId = tracking.mdbListClientId.trimmingCharacters(in: .whitespacesAndNewlines)
         mdbListStatus = nil
 
         mdbListTask?.cancel()

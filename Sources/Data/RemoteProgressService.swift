@@ -65,55 +65,85 @@ final class RemoteProgressService {
                 }
             }
         } else if source == .mdblist {
-            guard let token = await MDBListSession.token(settings.tracking) else {
+            guard var token = await MDBListSession.token(settings.tracking) else {
                 mdbListSyncStatus = "MDBList sign-in needs to be refreshed."
                 return
             }
             mdbListSyncStatus = "Syncing watched history and progress…"
-            do {
-                async let remotePlayback = MDBListClient.shared.fetchPlayback(token: token)
-                async let remoteHistory = MDBListClient.shared.fetchWatchedHistory(token: token)
-                let (playback, history) = try await (remotePlayback, remoteHistory)
-                guard !Task.isCancelled, settings.effectiveWatchProgressSource == .mdblist,
-                      settings.tracking.mdbListAccessToken == token else { return }
-                var entries = playback.compactMap { Self.progress(from: $0) }
-                for item in history {
-                    guard let updatedAt = item.watchedAt else { continue }
-                    let videoId: String
-                    if item.contentType == .series {
-                        guard let season = item.season, let episode = item.episode else { continue }
-                        videoId = "\(item.contentId):\(season):\(episode)"
-                    } else {
-                        videoId = item.contentId
-                    }
-                    entries.append(WatchProgress(contentId: item.contentId, contentType: item.contentType.rawValue,
-                        videoId: videoId, season: item.season, episode: item.episode,
-                        positionSeconds: 100, durationSeconds: 100, updatedAt: updatedAt))
-                }
-                // A newer paused position can represent a rewatch; timestamps decide.
-                let count = library.adoptProgressBatch(entries)
-                adopted.formUnion(entries.map(\.videoId))
-                mdbListSyncStatus = "Synced \(history.count) watched titles/episodes and \(playback.count) resume points (\(count) updated)."
-                var previewBudget = 24
-                let recent = entries.sorted { $0.updatedAt > $1.updatedAt }
-                var hydrated = Set<String>()
-                for entry in recent {
-                    guard previewBudget > 0, !Task.isCancelled else { break }
-                    guard hydrated.insert(entry.contentId).inserted,
-                          library.cachedPreview(contentType: entry.contentType, contentId: entry.contentId) == nil else { continue }
-                    previewBudget -= 1
-                    for addon in addons.addonsProviding(resource: "meta", type: entry.contentType, id: entry.contentId) {
-                        if let meta = try? await client.fetchMeta(addon: addon, type: entry.contentType, id: entry.contentId) {
-                            library.cache(meta.preview())
-                            if entry.contentType == "series" { library.cacheEpisodes(meta.episodeRefs, forContentId: entry.contentId) }
-                            break
-                        }
-                    }
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                mdbListSyncStatus = "MDBList sync failed. Check your account connection and try again."
+            var snapshot = await MDBListClient.shared.syncSnapshot(token: token)
+            guard !Task.isCancelled, settings.effectiveWatchProgressSource == .mdblist,
+                  settings.tracking.mdbListAccessToken == token else { return }
+
+            // Invalid or rotated bearer tokens can affect both reads. Try the refresh grant
+            // once, but do not clear a working session just because one sync endpoint failed.
+            if snapshot.bothUnauthorized, !settings.tracking.mdbListRefreshToken.isEmpty,
+               let renewed = await MDBListSession.renew(settings.tracking) {
+                token = renewed
+                snapshot = await MDBListClient.shared.syncSnapshot(token: token)
+            }
+            guard !Task.isCancelled, settings.effectiveWatchProgressSource == .mdblist else { return }
+            guard settings.tracking.mdbListAccessToken == token else {
+                mdbListSyncStatus = "MDBList account authorization changed. Reconnect and retry synchronization."
                 return
+            }
+
+            var failures: [String] = []
+            let playback: [MDBListClient.PlaybackEntry]
+            let history: [MDBListClient.WatchedEntry]
+            switch snapshot.playback {
+            case .success(let items): playback = items
+            case .failure(let failure):
+                playback = []
+                failures.append(failure.localizedDescription)
+            }
+            switch snapshot.history {
+            case .success(let items): history = items
+            case .failure(let failure):
+                history = []
+                failures.append(failure.localizedDescription)
+            }
+            // A failed half should not block importing the other half. Keep local history and
+            // previous progress intact; only adopt entries actually returned by the service.
+            if failures.count == 2 {
+                mdbListSyncStatus = "MDBList sync failed: \(failures.joined(separator: "; "))."
+                lastRefresh = Date()
+                lastSource = source
+                return
+            }
+            var entries = playback.compactMap { Self.progress(from: $0) }
+            for item in history {
+                guard let updatedAt = item.watchedAt else { continue }
+                let videoId: String
+                if item.contentType == .series {
+                    guard let season = item.season, let episode = item.episode else { continue }
+                    videoId = "\(item.contentId):\(season):\(episode)"
+                } else {
+                    videoId = item.contentId
+                }
+                entries.append(WatchProgress(contentId: item.contentId, contentType: item.contentType.rawValue,
+                    videoId: videoId, season: item.season, episode: item.episode,
+                    positionSeconds: 100, durationSeconds: 100, updatedAt: updatedAt))
+            }
+            // A newer paused position can represent a rewatch; timestamps decide.
+            let count = library.adoptProgressBatch(entries)
+            adopted.formUnion(entries.map(\.videoId))
+            let summary = "Synced \(history.count) watched titles/episodes and \(playback.count) resume points (\(count) updated)."
+            mdbListSyncStatus = failures.isEmpty ? summary : "\(summary) Partial sync: \(failures.joined(separator: "; "))."
+            var previewBudget = 24
+            let recent = entries.sorted { $0.updatedAt > $1.updatedAt }
+            var hydrated = Set<String>()
+            for entry in recent {
+                guard previewBudget > 0, !Task.isCancelled else { break }
+                guard hydrated.insert(entry.contentId).inserted,
+                      library.cachedPreview(contentType: entry.contentType, contentId: entry.contentId) == nil else { continue }
+                previewBudget -= 1
+                for addon in addons.addonsProviding(resource: "meta", type: entry.contentType, id: entry.contentId) {
+                    if let meta = try? await client.fetchMeta(addon: addon, type: entry.contentType, id: entry.contentId) {
+                        library.cache(meta.preview())
+                        if entry.contentType == "series" { library.cacheEpisodes(meta.episodeRefs, forContentId: entry.contentId) }
+                        break
+                    }
+                }
             }
         } else {
             let clientId = settings.tracking.simklClientId
