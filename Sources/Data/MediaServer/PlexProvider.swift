@@ -56,20 +56,30 @@ struct PlexAccountClient: Sendable {
     }
 
     func startPin() async throws -> PlexPin {
+        // plex.tv/link is the short, manually entered TV PIN flow. Omitting strong=true
+        // requests the server's four-character code instead of a long Auth App code.
         let data = try await plex.execute(
             method: "POST",
             baseUrl: "https://plex.tv",
             path: "/api/v2/pins",
-            token: nil,
-            query: ["strong": "true"]
+            token: nil
         )
+        return try Self.decodeLinkPin(data)
+    }
+
+    static func decodeLinkPin(_ data: Data, now: Date = Date()) throws -> PlexPin {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard let id = (obj["id"] as? NSNumber)?.int64Value, id > 0,
-              let code = (obj["code"] as? String)?.nilIfBlank else {
-            throw ServerException(.failed, "Could not start Plex PIN")
+              let code = (obj["code"] as? String)?.nilIfBlank,
+              code.utf8.count == 4,
+              code.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }) else {
+            throw ServerException(.failed, "Plex did not return a four-character link code. Close and try again.")
         }
-        let expiresIn = max(60, (obj["expiresIn"] as? Int) ?? 600)
-        return PlexPin(id: id, code: code, expiresAt: Date().addingTimeInterval(TimeInterval(expiresIn)))
+        let expiresIn = (obj["expiresIn"] as? NSNumber)?.doubleValue ?? 600
+        guard expiresIn.isFinite, expiresIn > 0 else {
+            throw ServerException(.failed, "Plex link code expired. Close and try again.")
+        }
+        return PlexPin(id: id, code: code, expiresAt: now.addingTimeInterval(expiresIn))
     }
 
     func checkPin(_ pin: PlexPin) async throws -> PlexPinStatus {
