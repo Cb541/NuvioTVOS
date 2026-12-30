@@ -13,6 +13,9 @@ enum CollectionSourceResolver {
         case needsTmdbKey
         case needsTraktAccount
         case addonMissing(String)
+        case catalogMissing
+        case requiredGenreMissing
+        case catalogRequestFailed
 
         var message: String {
             switch self {
@@ -22,6 +25,12 @@ enum CollectionSourceResolver {
                 return "This folder needs a connected Trakt account."
             case .addonMissing(let id):
                 return "The addon this folder uses is not installed: \(id)."
+            case .catalogMissing:
+                return "This catalog is no longer listed by the installed addon. Select it again in Collections settings."
+            case .requiredGenreMissing:
+                return "This catalog requires a genre. Edit its source in Collections settings to choose one."
+            case .catalogRequestFailed:
+                return "The addon could not load this catalog. Try opening the folder again."
             }
         }
     }
@@ -52,6 +61,33 @@ enum CollectionSourceResolver {
 
     // MARK: Addon catalogues
 
+    /// Manifest IDs can be shared by independently configured installations. Match the full
+    /// catalog identity, including its raw type, before choosing the installation.
+    static func resolveAddonCatalog(
+        _ source: AddonCollectionSource,
+        in addons: [Addon]
+    ) -> (addon: Addon, catalog: CatalogDescriptor)? {
+        for addon in addons where addon.enabled && addon.id == source.addonId {
+            if let catalog = addon.catalogs.first(where: {
+                $0.id == source.catalogId && $0.apiType == source.type
+            }) {
+                return (addon, catalog)
+            }
+        }
+        return nil
+    }
+
+    /// Match Discover's default for required genres, including for previously saved sources.
+    static func effectiveGenre(_ savedGenre: String?, catalog: CatalogDescriptor) -> String? {
+        if let genre = savedGenre?.nilIfBlank,
+           genre.caseInsensitiveCompare("none") != .orderedSame || catalog.genreOptions.contains(genre) {
+            return genre
+        }
+        guard catalog.requiresGenre else { return nil }
+        return catalog.genreOptions.first(where: { $0.nilIfBlank != nil })
+            ?? catalog.extra.first(where: { $0.name == "genre" })?.defaultValue?.nilIfBlank
+    }
+
     private static func addonItems(
         _ source: AddonCollectionSource,
         page: Int,
@@ -60,19 +96,20 @@ enum CollectionSourceResolver {
     ) async -> Page {
         // Android keys these by manifest id, and so does `Addon.id`, so the two apps agree on
         // what a source points at even though the base URLs differ per installation.
-        guard let addon = addons.enabledAddons.first(where: { $0.id == source.addonId }) else {
+        guard addons.enabledAddons.contains(where: { $0.id == source.addonId }) else {
             return Page(unavailable: .addonMissing(source.addonId))
         }
-
-        let catalog = addon.catalogs.first {
-            $0.id == source.catalogId && $0.apiType == source.type
+        guard let resolved = resolveAddonCatalog(source, in: addons.enabledAddons) else {
+            return Page(unavailable: .catalogMissing)
         }
-        let declaredPageSize = catalog?.pageSize.flatMap { $0 > 0 ? $0 : nil }
+        let catalog = resolved.catalog
+        let declaredPageSize = catalog.pageSize.flatMap { $0 > 0 ? $0 : nil }
 
         var extras: [(String, String)] = []
-        if let genre = source.genre?.nilIfBlank,
-           genre.caseInsensitiveCompare("none") != .orderedSame {
+        if let genre = effectiveGenre(source.genre, catalog: catalog) {
             extras.append(("genre", genre))
+        } else if catalog.requiresGenre {
+            return Page(unavailable: .requiredGenreMissing)
         }
 
         let effectiveSkip = max(
@@ -80,13 +117,19 @@ enum CollectionSourceResolver {
             skip ?? ((page - 1) * (declaredPageSize ?? 20))
         )
 
-        let items = (try? await StremioClient.shared.fetchCatalog(
-            addon: addon,
-            type: source.type,
-            catalogId: source.catalogId,
-            skip: effectiveSkip,
-            extraArgs: extras
-        )) ?? []
+        let items: [MetaPreview]
+        do {
+            items = try await StremioClient.shared.fetchCatalog(
+                addon: resolved.addon,
+                type: catalog.apiType,
+                catalogId: catalog.id,
+                skip: effectiveSkip,
+                extraArgs: extras
+            )
+        } catch {
+            if Task.isCancelled { return Page() }
+            return Page(unavailable: .catalogRequestFailed)
+        }
 
         // Stremio-style pagination follows the actual response size rather than the
         // manifest's declared pageSize. A catalog may declare 50 while returning 20

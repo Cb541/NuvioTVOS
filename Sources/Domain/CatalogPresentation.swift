@@ -34,8 +34,8 @@ struct CatalogPresentation: Equatable {
     /// addon published, and this is the one word the app adds itself. Left in English it turned a
     /// French rail into "Sorties numériques - Films Movies".
     ///
-    /// The `default` branch stays untranslated on purpose: it is an addon's own type string, and
-    /// inventing a translation for a namespace we have never seen would be worse than echoing it.
+    /// Only known display types get a suffix. Custom namespaces remain part of the request,
+    /// but are not appended to the viewer-facing catalog title.
     private func typeSuffix(for apiType: String) -> String? {
         switch apiType.lowercased() {
         case "movie": return L10n.text("catalog.suffix_movies", fallback: "Movies")
@@ -43,7 +43,7 @@ struct CatalogPresentation: Equatable {
         case "channel": return L10n.text("catalog.suffix_channels", fallback: "Channels")
         case "tv": return L10n.text("catalog.suffix_tv", fallback: "TV")
         case "anime": return L10n.text("catalog.suffix_anime", fallback: "Anime")
-        default: return apiType.isEmpty ? nil : apiType.capitalized
+        default: return nil
         }
     }
 

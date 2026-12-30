@@ -27,9 +27,9 @@ struct AddonCatalogPickerView: View {
     }
 
     private var catalogCards: some View {
-        ForEach(addons.enabledAddons.filter { !$0.catalogs.isEmpty }) { addon in
+        ForEach(addons.enabledAddons.filter { !$0.catalogs.isEmpty }, id: \.baseUrl) { addon in
             SettingsCard(title: addon.displayName) {
-                ForEach(addon.catalogs) { catalog in
+                ForEach(addon.catalogs, id: \.descriptorKey) { catalog in
                     SettingsRow(
                         title: catalog.name,
                         subtitle: ContentType.from(catalog.apiType).displayName,
@@ -45,10 +45,16 @@ struct AddonCatalogPickerView: View {
     private func genreCard(for entry: (addon: Addon, catalog: CatalogDescriptor)) -> some View {
         SettingsCard(
             title: entry.catalog.name,
-            footnote: L10n.text("settings.source.genre_footnote", fallback: "A genre narrows the catalog. Leave it out to take the whole thing.")
+            footnote: entry.catalog.requiresGenre
+                ? L10n.text("settings.source.required_genre", fallback: "A genre is required for this catalog.")
+                : L10n.text("settings.source.genre_footnote", fallback: "A genre narrows the catalog. Leave it out to take the whole thing.")
         ) {
-            SettingsRow(title: L10n.text("settings.source.whole_catalog", fallback: "Whole catalog"), systemImage: "tray.full", trailing: { EmptyView() }) {
-                add(entry: entry, genre: nil)
+            if !entry.catalog.requiresGenre {
+                SettingsRow(title: L10n.text("settings.source.whole_catalog", fallback: "Whole catalog"), systemImage: "tray.full", trailing: { EmptyView() }) {
+                    add(entry: entry, genre: nil)
+                }
+            } else if entry.catalog.genreOptions.isEmpty {
+                Text(L10n.text("settings.source.missing_genre_options", fallback: "This catalog requires a genre but the addon did not publish any options."))
             }
             ForEach(entry.catalog.genreOptions, id: \.self) { genre in
                 SettingsRow(title: genre, systemImage: "tag", trailing: { EmptyView() }) {
@@ -60,8 +66,11 @@ struct AddonCatalogPickerView: View {
 
     private func select(addon: Addon, catalog: CatalogDescriptor) {
         // Skip the second step when the catalogue has no genres to narrow by.
-        if catalog.genreOptions.isEmpty {
+        if catalog.genreOptions.isEmpty && !catalog.requiresGenre {
             add(entry: (addon, catalog), genre: nil)
+        } else if catalog.genreOptions.isEmpty,
+                  let genre = CollectionSourceResolver.effectiveGenre(nil, catalog: catalog) {
+            add(entry: (addon, catalog), genre: genre)
         } else {
             chosen = (addon, catalog)
         }

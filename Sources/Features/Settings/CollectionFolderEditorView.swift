@@ -141,11 +141,12 @@ struct CollectionFolderEditorView: View {
     private func describe(_ source: CollectionSource) -> String {
         switch source {
         case .addon(let addon):
-            let catalog = addons.enabledAddons
-                .first { $0.id == addon.addonId }?
-                .catalogs.first { $0.id == addon.catalogId }
+            let catalog = CollectionSourceResolver.resolveAddonCatalog(addon, in: addons.enabledAddons)?.catalog
             let name = catalog?.name ?? addon.catalogId
-            return addon.genre.map { "\(name) · \($0)" } ?? name
+            if let catalog, let genre = CollectionSourceResolver.effectiveGenre(addon.genre, catalog: catalog) {
+                return "\(name) · \(genre)"
+            }
+            return name
         case .tmdb(let tmdb):
             return tmdb.title.nilIfBlank ?? tmdb.sourceType.rawValue.capitalized
         case .trakt(let trakt):

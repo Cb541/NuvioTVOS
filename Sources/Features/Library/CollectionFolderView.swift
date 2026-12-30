@@ -33,7 +33,7 @@ final class CollectionFolderViewModel {
     /// Set when nothing could be reached at all. A folder whose only source needs a TMDB key
     /// should say so; a folder where one of three failed should just show the other two.
     var blockingReason: CollectionSourceResolver.Unavailable? {
-        guard !tabs.isEmpty, tabs.allSatisfy({ $0.items.isEmpty }) else { return nil }
+        guard !tabs.isEmpty, tabs.allSatisfy({ $0.items.isEmpty && !$0.isLoading }) else { return nil }
         return tabs.compactMap(\.unavailable).first
     }
 
@@ -85,13 +85,10 @@ final class CollectionFolderViewModel {
     private static func fallbackTitle(_ source: CollectionSource, index: Int, addons: AddonStore) -> String {
         guard case .addon(let addon) = source else { return "Source \(index + 1)" }
 
-        let catalogName = addons.enabledAddons
-            .first { $0.id == addon.addonId }?
-            .catalogs.first { $0.id == addon.catalogId }?
-            .name ?? addon.catalogId
+        let catalog = CollectionSourceResolver.resolveAddonCatalog(addon, in: addons.enabledAddons)?.catalog
+        let catalogName = catalog?.name ?? addon.catalogId
 
-        if let genre = addon.genre?.nilIfBlank,
-           genre.caseInsensitiveCompare("none") != .orderedSame {
+        if let catalog, let genre = CollectionSourceResolver.effectiveGenre(addon.genre, catalog: catalog) {
             return "\(catalogName) · \(genre)"
         }
 
@@ -146,13 +143,15 @@ struct CollectionFolderView: View {
             VStack(alignment: .leading, spacing: NuvioTheme.spacing.xl) {
                 header
 
-                if let reason = model.blockingReason {
+                if viewMode == .rows, let reason = model.blockingReason {
                     EmptyStateView(
                         systemImage: "exclamationmark.triangle",
                         title: L10n.text("collection.empty", fallback: "Nothing to show"),
                         message: reason.message
                     )
                     .frame(height: dp(320))
+                } else if viewMode == .rows && !model.isLoading && model.combined.isEmpty && !model.tabs.isEmpty {
+                    emptyCatalog(message: "This folder returned no titles.")
                 } else if viewMode == .rows {
                     rows
                 } else {
@@ -256,39 +255,57 @@ struct CollectionFolderView: View {
                 .focusSection()
             }
 
-            CenteredLazyGrid(columns: metrics.gridColumns(), alignment: .center, spacing: NuvioTheme.spacing.xl) {
-                ForEach(Array(gridItems.enumerated()), id: \.element.rowKey) { index, item in
-                    ContentCard(
-                        item: item,
-                        allowsBackdropExpand: false,
-                        forcePortrait: forcePortraitPosters,
-                        onFocus: { focusedItem in
-                            lastFocusedGridItem = focusedItem.rowKey
-
-                            guard index >= max(0, gridItems.count - 8),
-                                  let tab = visibleTab,
-                                  tab.hasMore,
-                                  !tab.isLoading
-                            else { return }
-
-                            Task {
-                                await model.loadMore(
-                                    tab.id,
-                                    addons: addons,
-                                    settings: settings
-                                )
-                            }
-                        },
-                        focusBinding: $focusedGridItem,
-                        action: { open(item) }
-                    )
-                    .id(item.rowKey)
+            if gridItems.isEmpty {
+                if visibleTab?.isLoading ?? model.isLoading {
+                    PosterSkeletonRow(showsTitle: false)
+                } else if !model.tabs.isEmpty {
+                    emptyCatalog(message: visibleTab?.unavailable?.message
+                        ?? (visibleTab == nil ? model.blockingReason?.message : nil)
+                        ?? "This catalog returned no titles.")
                 }
-            }
-            .padding(.horizontal, NuvioTheme.components.row.horizontalPadding)
-            .frame(maxWidth: .infinity, alignment: .center)
+            } else {
+                CenteredLazyGrid(columns: metrics.gridColumns(), alignment: .center, spacing: NuvioTheme.spacing.xl) {
+                    ForEach(Array(gridItems.enumerated()), id: \.element.rowKey) { index, item in
+                        ContentCard(
+                            item: item,
+                            allowsBackdropExpand: false,
+                            forcePortrait: forcePortraitPosters,
+                            onFocus: { focusedItem in
+                                lastFocusedGridItem = focusedItem.rowKey
 
+                                guard index >= max(0, gridItems.count - 8),
+                                      let tab = visibleTab,
+                                      tab.hasMore,
+                                      !tab.isLoading
+                                else { return }
+
+                                Task {
+                                    await model.loadMore(
+                                        tab.id,
+                                        addons: addons,
+                                        settings: settings
+                                    )
+                                }
+                            },
+                            focusBinding: $focusedGridItem,
+                            action: { open(item) }
+                        )
+                        .id(item.rowKey)
+                    }
+                }
+                .padding(.horizontal, NuvioTheme.components.row.horizontalPadding)
+                .frame(maxWidth: .infinity, alignment: .center)
+            }
         }
+    }
+
+    private func emptyCatalog(message: String) -> some View {
+        EmptyStateView(
+            systemImage: "square.grid.2x2",
+            title: L10n.text("collection.empty", fallback: "Nothing to show"),
+            message: message
+        )
+        .frame(height: dp(320))
     }
 
     private var visibleTab: CollectionFolderViewModel.Tab? {
