@@ -226,7 +226,10 @@ final class AppSettings {
             backdropExpandEnabled: layout.focusedPosterBackdropExpandEnabled,
             backdropExpandDelay: layout.focusedPosterBackdropExpandDelaySeconds,
             showsFullReleaseDate: layout.showFullReleaseDate,
-            showsRatings: layout.homeRatingsVisibility.showsRatings
+            showsRatings: layout.homeRatingsVisibility.showsRatings,
+            collectionLandscapeWidth: dp(CGFloat(layout.collectionLandscapeWidthDp)),
+            collectionLandscapeHeight: dp(CGFloat(layout.collectionLandscapeHeightDp)),
+            collectionLandscapeCornerRadius: dp(CGFloat(layout.collectionLandscapeCornerRadiusDp))
         )
     }
 

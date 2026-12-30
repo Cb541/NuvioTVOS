@@ -220,7 +220,7 @@ struct DiscoverBrowser: View {
         ChipRow(title: "Catalog", centerContent: true) {
             ForEach(model.catalogs(addons), id: \.catalog.descriptorKey) { entry in
                 NuvioChip(
-                    label: "\(entry.catalog.name) · \(entry.addon.displayName)",
+                    label: CatalogPresentation.cleanLabel("\(CatalogPresentation.cleanLabel(entry.catalog.name)) · \(entry.addon.displayName)"),
                     isSelected: model.selection?.catalog.descriptorKey == entry.catalog.descriptorKey
                         && model.selection?.addon.baseUrl == entry.addon.baseUrl,
                     action: { model.select(entry, addonStore: addons) }

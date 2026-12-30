@@ -13,11 +13,14 @@ struct AddonCatalogPickerView: View {
 
     let collectionId: String
     let folderId: String
+    var replacingSource: CollectionSource? = nil
 
     @State private var chosen: (addon: Addon, catalog: CatalogDescriptor)?
 
     var body: some View {
-        SettingsSheet(title: chosen == nil ? L10n.text("settings.source.choose_catalog", fallback: "Choose a catalog") : L10n.text("settings.source.choose_genre", fallback: "Choose a genre")) {
+        SettingsSheet(title: chosen == nil
+            ? (replacingSource == nil ? L10n.text("settings.source.choose_catalog", fallback: "Choose a catalog") : "Replace catalog")
+            : L10n.text("settings.source.choose_genre", fallback: "Choose a genre")) {
             if let chosen {
                 genreCard(for: chosen)
             } else {
@@ -31,7 +34,7 @@ struct AddonCatalogPickerView: View {
             SettingsCard(title: addon.displayName) {
                 ForEach(addon.catalogs, id: \.descriptorKey) { catalog in
                     SettingsRow(
-                        title: catalog.name,
+                        title: CatalogPresentation.cleanLabel(catalog.name),
                         subtitle: ContentType.from(catalog.apiType).displayName,
                         systemImage: "square.grid.2x2",
                         trailing: { SettingsValueLabel(value: "") },
@@ -44,7 +47,7 @@ struct AddonCatalogPickerView: View {
 
     private func genreCard(for entry: (addon: Addon, catalog: CatalogDescriptor)) -> some View {
         SettingsCard(
-            title: entry.catalog.name,
+            title: CatalogPresentation.cleanLabel(entry.catalog.name),
             footnote: entry.catalog.requiresGenre
                 ? L10n.text("settings.source.required_genre", fallback: "A genre is required for this catalog.")
                 : L10n.text("settings.source.genre_footnote", fallback: "A genre narrows the catalog. Leave it out to take the whole thing.")
@@ -56,8 +59,8 @@ struct AddonCatalogPickerView: View {
             } else if entry.catalog.genreOptions.isEmpty {
                 Text(L10n.text("settings.source.missing_genre_options", fallback: "This catalog requires a genre but the addon did not publish any options."))
             }
-            ForEach(entry.catalog.genreOptions, id: \.self) { genre in
-                SettingsRow(title: genre, systemImage: "tag", trailing: { EmptyView() }) {
+            ForEach(entry.catalog.genreOptions.filter { entry.catalog.requiresGenre || $0.caseInsensitiveCompare("None") != .orderedSame }, id: \.self) { genre in
+                SettingsRow(title: genre.caseInsensitiveCompare("None") == .orderedSame ? "Whole catalog" : genre, systemImage: "tag", trailing: { EmptyView() }) {
                     add(entry: entry, genre: genre)
                 }
             }
@@ -79,16 +82,18 @@ struct AddonCatalogPickerView: View {
     private func add(entry: (addon: Addon, catalog: CatalogDescriptor), genre: String?) {
         // Keyed by manifest id, which is what the other apps write — a base URL differs per
         // installation and would not survive the trip.
-        collections.addSource(
-            .addon(AddonCollectionSource(
-                addonId: entry.addon.id,
-                type: entry.catalog.apiType,
-                catalogId: entry.catalog.id,
-                genre: genre
-            )),
-            toFolder: folderId,
-            in: collectionId
-        )
+        let source = CollectionSource.addon(AddonCollectionSource(
+            addonId: entry.addon.id,
+            type: entry.catalog.apiType,
+            catalogId: entry.catalog.id,
+            genre: genre,
+            catalogName: entry.catalog.name
+        ))
+        if let replacingSource {
+            collections.replaceSource(replacingSource, with: source, inFolder: folderId, in: collectionId)
+        } else {
+            collections.addSource(source, toFolder: folderId, in: collectionId)
+        }
         dismiss()
     }
 }

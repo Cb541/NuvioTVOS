@@ -20,7 +20,7 @@ struct CollectionFolderCard: View {
     /// uses it to drive the hero; the library grid has nothing above the rail and passes nil.
     var onFocus: (() -> Void)?
     let action: () -> Void
-    private var size: CGSize { metrics.size(for: folder.tileShape) }
+    private var size: CGSize { metrics.collectionSize(for: folder.tileShape) }
 
     var body: some View {
         Button(action: action) {
@@ -50,7 +50,7 @@ struct CollectionFolderCard: View {
             .clipped()
             .opacity(hideVisuals ? 0 : 1)
         }
-        .buttonStyle(NuvioCardButtonStyle(cornerRadius: metrics.cornerRadius, landscape: size.width > size.height))
+        .buttonStyle(NuvioCardButtonStyle(cornerRadius: metrics.collectionCornerRadius(for: folder.tileShape), landscape: size.width > size.height))
         .modifier(OptionalCardFocus(binding: focusBinding, key: focusKey))
         .onFocusChange { focused in
             guard focused else { return }

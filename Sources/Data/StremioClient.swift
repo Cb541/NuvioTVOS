@@ -88,6 +88,12 @@ enum StremioURL {
         extraArgs: [(String, String)] = []
     ) -> String {
         let (path, query) = split(baseUrl)
+        // Catalog IDs are individual path components, including dynamically saved ones.
+        // Preserve commonly used commas/colons; encode slashes and query/fragment markers
+        // so an identifier cannot change which endpoint or query is requested.
+        let allowed = CharacterSet.urlPathAllowed.subtracting(CharacterSet(charactersIn: "/?#%"))
+        let type = type.addingPercentEncoding(withAllowedCharacters: allowed) ?? type
+        let catalogId = catalogId.addingPercentEncoding(withAllowedCharacters: allowed) ?? catalogId
         let catalogPath: String
         if extraArgs.isEmpty {
             catalogPath = skip > 0

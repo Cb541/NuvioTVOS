@@ -7,6 +7,7 @@ import Observation
 @MainActor
 final class CollectionFolderViewModel {
     struct Tab: Identifiable {
+        let id: String
         let source: CollectionSource
         var title: String
         var items: [MetaPreview] = []
@@ -18,7 +19,7 @@ final class CollectionFolderViewModel {
         /// this follows whatever number of items the addon actually returned.
         var sourceOffset = 0
 
-        var id: String { source.id }
+        var addonTarget: CollectionSourceResolver.AddonTarget? = nil
     }
 
     struct LoadKey: Hashable {
@@ -58,7 +59,7 @@ final class CollectionFolderViewModel {
         loadedKey = key
         generation = UUID()
         tabs = folder.sources.enumerated().map { index, source in
-            Tab(source: source, title: source.title?.nilIfBlank ?? Self.fallbackTitle(source, index: index, addons: addons))
+            Tab(id: "\(index)#\(source.id)", source: source, title: source.title?.nilIfBlank ?? Self.fallbackTitle(source, index: index, addons: addons))
         }
         // First pages in parallel: a folder with four sources should not take four round trips
         // before it draws anything.
@@ -86,6 +87,7 @@ final class CollectionFolderViewModel {
             for: tabs[index].source,
             page: nextPage,
             skip: sourceOffset,
+            addonTarget: tabs[index].addonTarget,
             addons: addons,
             settings: settings
         )
@@ -102,8 +104,16 @@ final class CollectionFolderViewModel {
         tabs[current].sourceOffset += page.items.count
         tabs[current].unavailable = page.unavailable
         tabs[current].hasMore = page.hasMore
+        if let target = page.addonTarget {
+            tabs[current].addonTarget = target
+            if case .addon(let source) = tabs[current].source {
+                let descriptor = target.catalog ?? CollectionSourceResolver.resolveAddonCatalog(source, in: addons.enabledAddons)?.catalog
+                tabs[current].title = CollectionSourceResolver.displayTitle(source, catalog: descriptor)
+            }
+        }
         var seen = Set(tabs[current].items.map(\.rowKey))
         let additions = page.items.filter { seen.insert($0.rowKey).inserted }
+        if !page.items.isEmpty && additions.isEmpty { tabs[current].hasMore = false }
         tabs[current].items += additions
     }
 
@@ -112,13 +122,7 @@ final class CollectionFolderViewModel {
         guard case .addon(let addon) = source else { return "Source \(index + 1)" }
 
         let catalog = CollectionSourceResolver.resolveAddonCatalog(addon, in: addons.enabledAddons)?.catalog
-        let catalogName = catalog?.name ?? addon.catalogId
-
-        if let catalog, let genre = CollectionSourceResolver.effectiveGenre(addon.genre, catalog: catalog) {
-            return "\(catalogName) · \(genre)"
-        }
-
-        return catalogName
+        return CollectionSourceResolver.displayTitle(addon, catalog: catalog)
     }
 }
 
@@ -136,6 +140,7 @@ struct CollectionFolderView: View {
     @State private var model = CollectionFolderViewModel()
     @State private var selectedTab = 0
     @State private var isRetrying = false
+    @State private var replacingSource: CollectionSource?
     @FocusState private var focusedGridItem: String?
     @State private var lastFocusedGridItem: String?
 
@@ -175,10 +180,10 @@ struct CollectionFolderView: View {
             VStack(alignment: .leading, spacing: NuvioTheme.spacing.xl) {
                 header
 
-                if viewMode == .rows, let reason = model.blockingReason {
-                    emptyCatalog(message: reason.message)
-                } else if viewMode == .rows && !model.isLoading && model.combined.isEmpty && !model.tabs.isEmpty {
-                    emptyCatalog(message: "This folder returned no titles.")
+                if viewMode == .rows, model.tabs.count == 1, let reason = model.blockingReason {
+                    emptyCatalog(message: reason.message, source: model.tabs.count == 1 ? model.tabs.first?.source : nil)
+                } else if viewMode == .rows && !model.isLoading && model.combined.isEmpty && !model.tabs.isEmpty && !model.tabs.contains(where: { $0.unavailable != nil }) {
+                    emptyCatalog(message: "This folder returned no titles.", source: model.tabs.count == 1 ? model.tabs.first?.source : nil)
                 } else if viewMode == .rows {
                     rows
                 } else {
@@ -193,6 +198,9 @@ struct CollectionFolderView: View {
         .task(id: loadKey) {
             guard let folder else { return }
             await model.load(folder: folder, addons: addons, settings: settings)
+        }
+        .sheet(item: $replacingSource) { source in
+            AddonCatalogPickerView(collectionId: request.collectionId, folderId: request.folderId, replacingSource: source)
         }
     }
 
@@ -256,6 +264,14 @@ struct CollectionFolderView: View {
                         },
                         forcePortrait: forcePortraitPosters
                     )
+                } else if let reason = tab.unavailable {
+                    VStack(alignment: .leading, spacing: NuvioTheme.spacing.md) {
+                        Text(tab.title)
+                            .nuvioText(NuvioTextStyles.sectionTitle)
+                            .foregroundStyle(colors.textPrimary)
+                        emptyCatalog(message: reason.message, source: tab.source)
+                    }
+                    .padding(.horizontal, NuvioTheme.components.row.horizontalPadding)
                 }
             }
         }
@@ -288,7 +304,7 @@ struct CollectionFolderView: View {
                 } else if !model.tabs.isEmpty {
                     emptyCatalog(message: visibleTab?.unavailable?.message
                         ?? (visibleTab == nil ? model.blockingReason?.message : nil)
-                        ?? "This catalog returned no titles.")
+                        ?? "This catalog returned no titles.", source: visibleTab?.source)
                 }
             } else {
                 CenteredLazyGrid(columns: metrics.gridColumns(), alignment: .center, spacing: NuvioTheme.spacing.xl) {
@@ -326,7 +342,7 @@ struct CollectionFolderView: View {
         }
     }
 
-    private func emptyCatalog(message: String) -> some View {
+    private func emptyCatalog(message: String, source: CollectionSource? = nil) -> some View {
         VStack(spacing: NuvioTheme.spacing.md) {
             EmptyStateView(
                 systemImage: "square.grid.2x2",
@@ -345,6 +361,11 @@ struct CollectionFolderView: View {
                 }
             }
             .disabled(isRetrying)
+            if let source, source.addonSource != nil {
+                NuvioChip(label: "Choose replacement catalog", isSelected: false) {
+                    replacingSource = source
+                }
+            }
         }
         .frame(maxWidth: .infinity)
     }

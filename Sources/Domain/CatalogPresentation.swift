@@ -19,15 +19,28 @@ struct CatalogPresentation: Equatable {
 
     func title(addon: Addon, descriptor: CatalogDescriptor) -> String {
         let key = Self.titleKey(addonBaseUrl: addon.baseUrl, descriptorKey: descriptor.descriptorKey)
-        var name = customTitles[key]?.nilIfBlank ?? descriptor.name
+        var name = Self.cleanLabel(customTitles[key]?.nilIfBlank ?? descriptor.name)
         if showsTypeSuffix, let suffix = typeSuffix(for: descriptor.apiType) {
             name += " \(suffix)"
         }
         return name
     }
 
+    /// Some providers/synced collections use a literal "None" as the no-filter
+    /// placeholder. Strip it only when it is a trailing, separated label, not a title word.
+    static func cleanLabel(_ label: String) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: #"\s*(?:·|•|\.|\||:|\s-\s)\s*none\s*$"#,
+                                        options: [.regularExpression, .caseInsensitive])
+        else { return trimmed }
+        let clean = String(trimmed[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? trimmed : clean
+    }
+
     func subtitle(addon: Addon) -> String? {
-        showsAddonName ? addon.displayName : nil
+        guard showsAddonName, let name = addon.displayName.nilIfBlank,
+              name.caseInsensitiveCompare("None") != .orderedSame else { return nil }
+        return name
     }
 
     /// Localised, unlike the rest of this file's output — every other string here is a name the

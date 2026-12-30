@@ -142,11 +142,7 @@ struct CollectionFolderEditorView: View {
         switch source {
         case .addon(let addon):
             let catalog = CollectionSourceResolver.resolveAddonCatalog(addon, in: addons.enabledAddons)?.catalog
-            let name = catalog?.name ?? addon.catalogId
-            if let catalog, let genre = CollectionSourceResolver.effectiveGenre(addon.genre, catalog: catalog) {
-                return "\(name) · \(genre)"
-            }
-            return name
+            return CollectionSourceResolver.displayTitle(addon, catalog: catalog)
         case .tmdb(let tmdb):
             return tmdb.title.nilIfBlank ?? tmdb.sourceType.rawValue.capitalized
         case .trakt(let trakt):

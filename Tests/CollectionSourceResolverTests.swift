@@ -65,6 +65,70 @@ final class CollectionSourceResolverTests: XCTestCase {
         XCTAssertEqual(CollectionSourceResolver.effectiveGenre(" second ", catalog: catalog(required: true)), "Second")
     }
 
+    func testDynamicCatalogUsesSavedWireIdentityWhenManifestDoesNotListIt() {
+        let installed = addon(url: "https://example.invalid", catalogs: [catalog()])
+        let source = AddonCollectionSource(addonId: "example.addon", type: "custom", catalogId: "dynamic", genre: "None")
+        XCTAssertNil(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed]))
+        let targets = CollectionSourceResolver.addonTargets(source, in: [installed])
+        XCTAssertEqual(targets.first?.catalogId, "dynamic")
+        XCTAssertEqual(targets.first?.type, "custom")
+        XCTAssertEqual(targets.first?.addon.baseUrl, installed.baseUrl)
+        XCTAssertTrue(CollectionSourceResolver.addonTargets(source, in: []).isEmpty)
+    }
+
+    func testCommaVariantUsesExactSavedIDThenCurrentBase() {
+        let installed = addon(url: "https://example.invalid", catalogs: [catalog()])
+        let source = AddonCollectionSource(addonId: "example.addon", type: "custom", catalogId: "shared,variant", genre: nil)
+        XCTAssertEqual(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed])?.catalog.id, "shared")
+        let targets = CollectionSourceResolver.addonTargets(source, in: [installed])
+        XCTAssertEqual(targets.prefix(2).map(\.catalogId), ["shared,variant", "shared"])
+    }
+
+    func testImportedInstallationHintAndCatalogNameAreRecognized() throws {
+        var installed = addon(url: "https://example.invalid/instance", catalogs: [catalog()])
+        installed.id = "new.addon.id"
+        let payload = Data(#"{"provider":"addon","addonId":"old.addon.id","addonBaseUrl":"https://example.invalid/instance/manifest.json","type":"custom","catalogId":"old-id","catalogName":"Example","genre":"None"}"#.utf8)
+        let source = try XCTUnwrap(JSONDecoder().decode(CollectionSource.self, from: payload).addonSource)
+        XCTAssertEqual(source.catalogName, "Example")
+        XCTAssertEqual(CollectionSourceResolver.resolveAddonCatalog(source, in: [installed])?.catalog.id, "shared")
+        XCTAssertEqual(CollectionSourceResolver.addonTargets(source, in: [installed]).first?.addon.id, "new.addon.id")
+    }
+
+    func testNoneIsNeverDisplayedOrSentForOptionalGenre() {
+        var descriptor = catalog()
+        descriptor.name = "New on Netflix"
+        descriptor.extra = [CatalogExtra(name: "genre", isRequired: false, options: ["None", "Drama"])]
+        let source = AddonCollectionSource(addonId: "example.addon", type: "custom", catalogId: "shared", genre: "None")
+        XCTAssertNil(CollectionSourceResolver.effectiveGenre("None", catalog: descriptor))
+        XCTAssertTrue(CollectionSourceResolver.browseExtras(for: descriptor, savedGenre: "None").isEmpty)
+        XCTAssertEqual(CollectionSourceResolver.displayTitle(source, catalog: descriptor), "New on Netflix")
+        XCTAssertEqual(CatalogPresentation.cleanLabel("New on Netflix · None"), "New on Netflix")
+        XCTAssertEqual(CatalogPresentation.cleanLabel("New on Netflix . None"), "New on Netflix")
+        XCTAssertEqual(CatalogPresentation.cleanLabel("And Then There Were None"), "And Then There Were None")
+        descriptor.extra = [CatalogExtra(name: "genre", isRequired: true, options: ["None", "Drama"])]
+        XCTAssertEqual(CollectionSourceResolver.effectiveGenre(nil, catalog: descriptor), "Drama")
+    }
+
+    func testLandscapeCollectionMetricsAreIndependent() {
+        var metrics = PosterMetrics.default
+        let cover = metrics.collectionSize(for: .landscape)
+        let coverRadius = metrics.collectionCornerRadius(for: .landscape)
+        metrics.width *= 2
+        metrics.height *= 2
+        metrics.cornerRadius *= 2
+        XCTAssertEqual(metrics.collectionSize(for: .landscape), cover)
+        XCTAssertEqual(metrics.collectionCornerRadius(for: .landscape), coverRadius)
+        XCTAssertEqual(metrics.collectionSize(for: .poster), metrics.size(for: .poster))
+        XCTAssertEqual(metrics.collectionCornerRadius(for: .poster), metrics.cornerRadius)
+        XCTAssertEqual(metrics.collectionSize(for: .square), metrics.size(for: .square))
+    }
+
+    func testCatalogIDCannotChangeURLPathOrQuery() {
+        let url = StremioURL.catalog(baseUrl: "https://example.invalid?config=1",
+                                     type: "custom", catalogId: "one/two#three?four,variant")
+        XCTAssertTrue(url.contains("/catalog/custom/one%2Ftwo%23three%3Ffour,variant.json?config=1"))
+    }
+
     func testCustomTypeNotAppendedToDisplayTitle() {
         let descriptor = catalog()
         let example = addon(url: "https://example.invalid", catalogs: [descriptor])

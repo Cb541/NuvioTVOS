@@ -146,6 +146,10 @@ struct AddonCollectionSource: Codable, Hashable, Sendable {
     var type: String
     var catalogId: String
     var genre: String?
+    // Other Nuvio clients may also persist presentation and installation hints. Keep them
+    // when provided instead of dropping them during a collection sync.
+    var addonBaseUrl: String? = nil
+    var catalogName: String? = nil
 }
 
 struct TmdbCollectionSource: Codable, Hashable, Sendable {
@@ -202,6 +206,7 @@ extension CollectionSource: Codable {
     private enum CodingKeys: String, CodingKey {
         case provider
         case addonId, type, catalogId, genre
+        case addonBaseUrl, catalogName, addon_id, addon_base_url, catalog_id, catalog_name, apiType, api_type
         case tmdbSourceType, title, tmdbId, mediaType, sortBy, sortHow, filters
         case traktListId
     }
@@ -232,11 +237,22 @@ extension CollectionSource: Codable {
                 sortHow: TraktSortHow.normalize(try container.decodeIfPresent(String.self, forKey: .sortHow))
             ))
         default:
+            let baseUrl = try container.decodeIfPresent(String.self, forKey: .addonBaseUrl)
+                ?? container.decodeIfPresent(String.self, forKey: .addon_base_url)
+            let addonId = try container.decodeIfPresent(String.self, forKey: .addonId)
+                ?? container.decodeIfPresent(String.self, forKey: .addon_id) ?? baseUrl ?? ""
+            let type = try container.decodeIfPresent(String.self, forKey: .type)
+                ?? container.decodeIfPresent(String.self, forKey: .apiType)
+                ?? container.decodeIfPresent(String.self, forKey: .api_type) ?? ""
+            let catalogId = try container.decodeIfPresent(String.self, forKey: .catalogId)
+                ?? container.decodeIfPresent(String.self, forKey: .catalog_id) ?? ""
+            let catalogName = try container.decodeIfPresent(String.self, forKey: .catalogName)
+                ?? container.decodeIfPresent(String.self, forKey: .catalog_name)
+                ?? container.decodeIfPresent(String.self, forKey: .title)
             self = .addon(AddonCollectionSource(
-                addonId: try container.decodeIfPresent(String.self, forKey: .addonId) ?? "",
-                type: try container.decodeIfPresent(String.self, forKey: .type) ?? "",
-                catalogId: try container.decodeIfPresent(String.self, forKey: .catalogId) ?? "",
-                genre: try container.decodeIfPresent(String.self, forKey: .genre)
+                addonId: addonId, type: type, catalogId: catalogId,
+                genre: try container.decodeIfPresent(String.self, forKey: .genre),
+                addonBaseUrl: baseUrl, catalogName: catalogName
             ))
         }
     }
@@ -252,6 +268,8 @@ extension CollectionSource: Codable {
             try container.encode(source.type, forKey: .type)
             try container.encode(source.catalogId, forKey: .catalogId)
             try container.encodeIfPresent(source.genre, forKey: .genre)
+            try container.encodeIfPresent(source.addonBaseUrl, forKey: .addonBaseUrl)
+            try container.encodeIfPresent(source.catalogName, forKey: .catalogName)
         case .tmdb(let source):
             try container.encode("tmdb", forKey: .provider)
             try container.encode(source.sourceType, forKey: .tmdbSourceType)

@@ -151,8 +151,17 @@ final class CollectionStore {
 
     func addSource(_ source: CollectionSource, toFolder folderId: String, in collectionId: String) {
         updateFolder(folderId, in: collectionId) { folder in
-            guard !folder.sources.contains(source) else { return }
+            guard !folder.sources.contains(where: { $0.id == source.id }) else { return }
             folder.sources.append(source)
+        }
+    }
+
+    /// Replace exactly the selected source in place, retaining folder order and every other
+    /// source. No catalog content, artwork, or collection configuration is deleted.
+    func replaceSource(_ original: CollectionSource, with replacement: CollectionSource, inFolder folderId: String, in collectionId: String) {
+        updateFolder(folderId, in: collectionId) { folder in
+            guard let index = folder.sources.firstIndex(of: original) else { return }
+            folder.sources[index] = replacement
         }
     }
 

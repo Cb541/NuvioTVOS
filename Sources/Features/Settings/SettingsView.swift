@@ -681,6 +681,20 @@ struct LayoutSettingsContent: View {
             }
 
             SettingsCard(
+                title: "Landscape collection covers",
+                footnote: "Controls landscape folder covers on Home and in Library → Collections. Regular posters, portrait covers and square covers are unchanged."
+            ) {
+                SettingsStepperRow(title: L10n.text("settings.section.width", fallback: "Width"), value: $layout.collectionLandscapeWidthDp, range: 180...440, step: 2, format: { "\($0) dp" })
+                SettingsStepperRow(title: L10n.text("settings.section.height", fallback: "Height"), value: $layout.collectionLandscapeHeightDp, range: 90...250, step: 2, format: { "\($0) dp" })
+                SettingsStepperRow(title: L10n.text("settings.layout.corner_radius", fallback: "Corner radius"), value: $layout.collectionLandscapeCornerRadiusDp, range: 0...28, format: { "\($0) dp" })
+                SettingsRow(title: "Reset collection cover size", systemImage: "arrow.counterclockwise", trailing: { EmptyView() }) {
+                    layout.collectionLandscapeWidthDp = 264
+                    layout.collectionLandscapeHeightDp = 148
+                    layout.collectionLandscapeCornerRadiusDp = 12
+                }
+            }
+
+            SettingsCard(
                 title: L10n.text("settings.layout.focused_poster", fallback: "Focused poster"),
                 footnote: L10n.text("settings.layout.focused_poster_footnote", fallback: "Holding focus on a card widens it into its backdrop — a Nuvio signature.")
             ) {
