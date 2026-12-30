@@ -57,7 +57,23 @@ jobs:
           mkdir -p build
           set -o pipefail
 
+          # Report actual compiler activity even if Xcode buffers its build output.
+          (
+            while sleep 60; do
+              echo "=== Build heartbeat $(date -u '+%Y-%m-%d %H:%M:%S UTC') ==="
+              ps -axo pid,etime,pcpu,comm | awk '
+                /(^|[/[:space:]])(xcodebuild|swiftc|swift-frontend|actool|clang|ld)$/ {
+                  if (++count <= 20) print
+                }
+                END { if (!count) print "No matching Xcode compiler processes reported." }
+              ' || true
+            done
+          ) &
+          heartbeat_pid=$!
+          trap 'kill "$heartbeat_pid" 2>/dev/null || true' EXIT
+
           xcodebuild archive \
+            -showBuildTimingSummary \
             -project NuvioTVOS.xcodeproj \
             -scheme NuvioTVOS \
             -configuration Release \
@@ -94,7 +110,7 @@ jobs:
           retention-days: 30
 
       - name: Upload compiler diagnostics if build fails
-        if: failure()
+        if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: tvOS-build-diagnostics
