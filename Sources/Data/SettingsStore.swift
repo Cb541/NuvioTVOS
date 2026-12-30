@@ -180,6 +180,7 @@ final class AppSettings {
     let tracking = TrackingSettingsStore()
     let tmdb = TmdbSettingsStore()
     let mdblist = MDBListSettingsStore()
+    let omdb = OMDbSettingsStore()
     let skipIntro = SkipIntroSettingsStore()
     let streamBadges = StreamBadgeSettingsStore()
     let trailers = TrailerSettingsStore()

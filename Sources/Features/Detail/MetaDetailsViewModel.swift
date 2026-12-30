@@ -153,6 +153,8 @@ final class MetaDetailsViewModel {
                     group.addTask { @MainActor in await self.enrich(meta: resolved, settings: settings) }
                     group.addTask { @MainActor in await self.loadRatings(meta: resolved, settings: settings) }
                 }
+                await loadOMDbTitle(meta: resolved, settings: settings)
+                await enrichOMDbEpisodes(season: selectedSeason, settings: settings)
                 return
             }
         }
@@ -225,6 +227,11 @@ final class MetaDetailsViewModel {
     /// Only blanks are filled. An addon that already returned a title and a still keeps both:
     /// it knows which cut of the episode it is serving and TMDB does not.
     func enrichEpisodes(season: Int, settings: AppSettings) async {
+        await enrichTMDBEpisodes(season: season, settings: settings)
+        await enrichOMDbEpisodes(season: season, settings: settings)
+    }
+
+    private func enrichTMDBEpisodes(season: Int, settings: AppSettings) async {
         guard settings.tmdb.useEpisodes, settings.tmdb.isUsable,
               let tmdbId = enrichment?.tmdbId,
               let current = meta, current.type == .series,
@@ -270,6 +277,26 @@ final class MetaDetailsViewModel {
             if merged.tmdbRating == nil { merged.tmdbRating = detail.rating }
             return merged
         }
+    }
+
+    private func loadOMDbTitle(meta original: Meta, settings: AppSettings) async {
+        guard settings.omdb.isUsable, settings.omdb.titleRatings,
+              let imdbId = original.imdbId ?? idIfImdb(original.id),
+              let value = await OMDbClient.shared.titleRating(imdbId: imdbId, apiKey: settings.omdb.apiKey),
+              var current = self.meta, current.id == original.id else { return }
+        current.imdbRating = Float(value)
+        self.meta = current
+    }
+
+    private func enrichOMDbEpisodes(season: Int, settings: AppSettings) async {
+        guard settings.omdb.isUsable, settings.omdb.episodeRatings, season > 0,
+              let original = meta, original.type == .series,
+              let imdbId = original.imdbId ?? idIfImdb(original.id) else { return }
+        let details = await OMDbClient.shared.seasonRatings(imdbId: imdbId, season: season,
+                                                           apiKey: settings.omdb.apiKey)
+        guard !details.isEmpty, var current = meta, current.id == original.id else { return }
+        current.videos = OMDbEpisodeRating.merge(details, into: current.videos, season: season)
+        self.meta = current
     }
 
     private func loadRatings(meta: Meta, settings: AppSettings) async {

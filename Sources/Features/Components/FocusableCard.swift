@@ -6,39 +6,63 @@ import SwiftUI
 // an 8dp elevation. tvOS's stock `.card` style instead applies Apple's parallax/lift, which
 // reads nothing like Nuvio — so focus is rendered by hand here to match the Compose code.
 
+enum PosterFocusStyle: String, SettingsOption {
+    case outline = "OUTLINE"
+    case lift = "LIFT"
+    var displayName: String {
+        self == .lift ? L10n.text("option.poster_focus_lift", fallback: "Soft lift") :
+            L10n.text("option.poster_focus_outline", fallback: "Original outline")
+    }
+    func scale(landscape: Bool) -> CGFloat { landscape ? 1.045 : 1.065 }
+}
+private struct PosterFocusStyleKey: EnvironmentKey {
+    static let defaultValue: PosterFocusStyle = .outline
+}
+extension EnvironmentValues {
+    var posterFocusStyle: PosterFocusStyle {
+        get { self[PosterFocusStyleKey.self] }
+        set { self[PosterFocusStyleKey.self] = newValue }
+    }
+}
 struct NuvioCardButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var isFocused
     @Environment(\.nuvioColors) private var colors
     @Environment(\.navigationFeel) private var feel
+    @Environment(\.posterFocusStyle) private var posterFocusStyle
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var cornerRadius: CGFloat = NuvioTheme.components.posterCard.cornerRadius
     var focusedScale: CGFloat = NuvioTheme.components.posterCard.focusedScale
     var ringWidth: CGFloat = NuvioTheme.components.posterCard.focusedBorderWidth
     var showsRing: Bool = true
     var elevated: Bool = true
+    var landscape: Bool = false
+    var allowsSoftLift: Bool = true
+    private var softLift: Bool { allowsSoftLift && posterFocusStyle == .lift }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
-                if showsRing {
+                if showsRing && !softLift {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                         .strokeBorder(isFocused ? colors.focusRing : .clear, lineWidth: ringWidth)
                 }
             }
+            .opacity(softLift && !isFocused ? 0.82 : 1)
             .scaleEffect(scale(pressed: configuration.isPressed))
             .shadow(
                 color: .black.opacity(elevated && isFocused ? 0.55 : 0),
-                radius: isFocused ? NuvioTheme.elevations.focused : 0,
+                radius: isFocused ? (softLift ? dp(13) : NuvioTheme.elevations.focused) : 0,
                 y: isFocused ? NuvioTheme.elevations.card : 0
             )
-            .animation(feel.focusAnimation, value: isFocused)
+            .animation(reduceMotion ? nil : (softLift ? .easeOut(duration: 0.18) : feel.focusAnimation), value: isFocused)
             .animation(NuvioMotion.quickTween, value: configuration.isPressed)
     }
 
     private func scale(pressed: Bool) -> CGFloat {
         if pressed { return NuvioMotion.pressedScale }
-        return isFocused ? focusedScale : 1
+        return isFocused ? (softLift ? posterFocusStyle.scale(landscape: landscape) : focusedScale) : 1
     }
 }
 

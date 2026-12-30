@@ -72,6 +72,7 @@ struct RootView: View {
             PosterOptionsDialog(request: request) { router.posterOptions = nil }
         }
         .environment(\.posterMetrics, settings.posterMetrics)
+        .environment(\.posterFocusStyle, settings.layout.posterFocusStyle)
         .environment(\.cardDepth, settings.cardDepthStyle)
         .environment(\.navigationFeel, settings.navigationFeel)
         .fullScreenCover(item: $router.playback) { request in

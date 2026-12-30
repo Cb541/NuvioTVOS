@@ -372,7 +372,8 @@ struct Video: Codable, Hashable, Identifiable, Sendable {
     var hasEmbeddedStreams: Bool = false
 
     /// The score to draw, whichever survived.
-    var displayRating: Double? { addonRating ?? tmdbRating }
+    var omdbRating: Double? = nil
+    var displayRating: Double? { omdbRating ?? addonRating ?? tmdbRating }
 
     var displayTitle: String {
         name ?? title ?? (episode.map { "Episode \($0)" } ?? id)

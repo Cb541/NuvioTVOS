@@ -50,7 +50,7 @@ struct CollectionFolderCard: View {
             .clipped()
             .opacity(hideVisuals ? 0 : 1)
         }
-        .buttonStyle(NuvioCardButtonStyle(cornerRadius: metrics.cornerRadius))
+        .buttonStyle(NuvioCardButtonStyle(cornerRadius: metrics.cornerRadius, landscape: size.width > size.height))
         .modifier(OptionalCardFocus(binding: focusBinding, key: focusKey))
         .onFocusChange { focused in
             guard focused else { return }

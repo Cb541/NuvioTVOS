@@ -71,7 +71,7 @@ struct ContentCard: View {
                 artwork
                     .opacity(hideVisuals ? 0 : 1)
             }
-            .buttonStyle(NuvioCardButtonStyle(cornerRadius: cornerRadius))
+            .buttonStyle(NuvioCardButtonStyle(cornerRadius: cornerRadius, landscape: isExpanded || shape == .landscape))
             // Library and watched state from anywhere a poster is drawn, which is the gesture
             // Android uses and the only route to removing a resume point. See
             // `PosterOptionsPolicy`.
@@ -345,7 +345,7 @@ struct ContinueWatchingCard: View {
                 .cardDepth(.continueWatching, cornerRadius: tokens.cornerRadius)
                 .opacity(hideVisuals ? 0 : 1)
             }
-            .buttonStyle(NuvioCardButtonStyle(cornerRadius: tokens.cornerRadius))
+            .buttonStyle(NuvioCardButtonStyle(cornerRadius: tokens.cornerRadius, landscape: style == .landscape))
             // The rail this card sits in is the one the dialog exists for: a resume point could
             // be created from anywhere and removed from nowhere.
             .onSelectHold(isFocused: isFocused, swallowsNextPress: $swallowsNextPress) {
@@ -438,7 +438,7 @@ struct EpisodeCard: View {
                 .background(colors.backgroundCard)
                 .cardDepth(.episode, cornerRadius: tokens.cornerRadius)
             }
-            .buttonStyle(NuvioCardButtonStyle(cornerRadius: tokens.cornerRadius))
+            .buttonStyle(NuvioCardButtonStyle(cornerRadius: tokens.cornerRadius, landscape: true))
             // The same gesture the poster carries, and it was broken the same way: until
             // `SelectHoldGate` the hold opened the episode instead. The only route to marking
             // an episode watched without playing it. See `EpisodeOptionsPolicy`.

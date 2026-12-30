@@ -146,7 +146,7 @@ struct IntegrationsHubContent: View {
     @Environment(AppSettings.self) private var settings
 
     enum Section: String, CaseIterable, Identifiable {
-        case hub, debrid, tmdb, mdblist, animeSkip
+        case hub, debrid, tmdb, mdblist, omdb, animeSkip
         var id: String { rawValue }
 
         var title: String {
@@ -155,6 +155,7 @@ struct IntegrationsHubContent: View {
             case .debrid: return "Debrid"
             case .tmdb: return "TMDB"
             case .mdblist: return "MDBList"
+            case .omdb: return "OMDb"
             case .animeSkip: return "Anime-Skip"
             }
         }
@@ -165,6 +166,7 @@ struct IntegrationsHubContent: View {
             case .debrid: return L10n.text("settings.discovery.debrid_sub", fallback: "Real-Debrid, Premiumize and TorBox, plus stream filtering")
             case .tmdb: return L10n.text("settings.discovery.tmdb_sub", fallback: "Better artwork, logos, cast and recommendations")
             case .mdblist: return L10n.text("settings.discovery.mdblist_sub", fallback: "Aggregated ratings on the detail screen")
+            case .omdb: return L10n.text("settings.discovery.omdb_sub", fallback: "IMDb title and episode ratings")
             case .animeSkip: return L10n.text("settings.discovery.animeskip_sub", fallback: "Skip anime intros and outros")
             }
         }
@@ -200,6 +202,8 @@ struct IntegrationsHubContent: View {
                 TmdbSettingsCard()
             case .mdblist:
                 MDBListSettingsCard()
+            case .omdb:
+                OMDbSettingsCard()
             case .animeSkip:
                 AnimeSkipSettingsCard()
             }
@@ -213,6 +217,7 @@ struct IntegrationsHubContent: View {
         case .debrid: return settings.debrid.enabled && settings.debrid.activeResolver != nil ? L10n.text("settings.discovery.on", fallback: "On") : L10n.text("settings.discovery.off", fallback: "Off")
         case .tmdb: return settings.tmdb.enabled && !settings.tmdb.apiKey.isEmpty ? L10n.text("settings.discovery.on", fallback: "On") : L10n.text("settings.discovery.off", fallback: "Off")
         case .mdblist: return settings.mdblist.enabled && !settings.mdblist.apiKey.isEmpty ? L10n.text("settings.discovery.on", fallback: "On") : L10n.text("settings.discovery.off", fallback: "Off")
+        case .omdb: return settings.omdb.isUsable ? L10n.text("settings.discovery.on", fallback: "On") : L10n.text("settings.discovery.off", fallback: "Off")
         case .animeSkip:
             // IntroDB and AniSkip always run, so the card is never truly "off" — what this
             // reports is whether the viewer added anything to them.

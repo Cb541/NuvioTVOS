@@ -873,7 +873,7 @@ private struct TrailerCard: View {
                 .frame(width: dp(260), height: dp(146))
                 .clipped()
             }
-            .buttonStyle(NuvioCardButtonStyle(cornerRadius: NuvioTheme.spacing.md))
+            .buttonStyle(NuvioCardButtonStyle(cornerRadius: NuvioTheme.spacing.md, landscape: true))
 
             Text(trailer.title)
                 .nuvioText(NuvioTextStyles.metadata)
@@ -952,7 +952,7 @@ private struct CastMemberCard: View {
                 .background(colors.backgroundCard)
                 .cardDepth(.cast, cornerRadius: NuvioTheme.sizes.avatars.xl / 2)
             }
-            .buttonStyle(NuvioCardButtonStyle(cornerRadius: NuvioTheme.sizes.avatars.xl / 2))
+            .buttonStyle(NuvioCardButtonStyle(cornerRadius: NuvioTheme.sizes.avatars.xl / 2, allowsSoftLift: false))
             .onFocusChange { isFocused = $0 }
             // Credits keep their focus even with nowhere to go. Disabling them looks harmless
             // one card at a time, but an addon that supplies no TMDB ids — Cinemeta, for one —

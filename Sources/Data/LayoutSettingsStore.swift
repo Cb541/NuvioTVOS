@@ -78,6 +78,11 @@ final class LayoutSettingsStore: PreferenceStore {
 
     // MARK: - Poster cards
 
+    var posterFocusStyle: PosterFocusStyle {
+        get { option("custom_poster_focus_style", default: .lift) }
+        set { setOption("custom_poster_focus_style", newValue) }
+    }
+
     var posterCardWidthDp: Int {
         get { int("poster_card_width_dp", default: 126) }
         set { setInt("poster_card_width_dp", newValue) }

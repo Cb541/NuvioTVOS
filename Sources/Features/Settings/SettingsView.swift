@@ -429,6 +429,7 @@ struct ThemeSettingsContent: View {
 
     var body: some View {
         @Bindable var app = settings.app
+        @Bindable var layout = settings.layout
 
         VStack(alignment: .leading, spacing: NuvioTheme.components.settings.rowGap) {
             SettingsCard(title: L10n.text("settings.appearance.accent_theme", fallback: "Accent theme")) {
@@ -459,6 +460,14 @@ struct ThemeSettingsContent: View {
                         action: { router.push(.customTheme) }
                     )
                 }
+            }
+
+            SettingsCard(title: L10n.text("settings.appearance.poster_focus", fallback: "Poster focus style")) {
+                SettingsOptionRow(
+                    title: L10n.text("settings.appearance.poster_focus", fallback: "Poster focus style"),
+                    subtitle: L10n.text("settings.appearance.poster_focus_sub", fallback: "Soft lift or original outline on portrait and landscape artwork"),
+                    selection: $layout.posterFocusStyle
+                )
             }
 
             SettingsCard(title: L10n.text("settings.appearance.typeface", fallback: "Typeface")) {
