@@ -913,7 +913,7 @@ struct StreamsView: View {
                     contentId: request.contentId,
                     videoId: request.videoId,
                     artworkURL: request.poster ?? request.backdrop,
-                    resumeSeconds: library.progress(forVideoId: request.videoId)?.positionSeconds
+                    resumeSeconds: externalResumeSeconds
                 )
             } else if !installed.isEmpty {
                 // Set to external but no usable choice recorded — ask rather than guess.
@@ -930,6 +930,15 @@ struct StreamsView: View {
                 handOff = HandOffRequest(playback: playback)
             }
         }
+    }
+
+    private var externalResumeSeconds: Double? {
+        guard let progress = library.progress(forVideoId: request.videoId) else { return nil }
+        // Remote MDBList progress without a runtime is a percentage, not an exact timestamp.
+        if settings.effectiveWatchProgressSource == .mdblist && progress.durationSeconds == 100 {
+            return nil
+        }
+        return progress.positionSeconds
     }
 
     /// The addon subtitle track to hand to an external player, when the viewer asked for that.

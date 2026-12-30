@@ -98,6 +98,7 @@ final class MetaDetailsViewModel {
                 selectedSeason = wanted.flatMap { resolved.seasons.contains($0) ? $0 : nil } ?? resolved.seasons.first ?? 1
                 seasonPosters = resolved.seasonPosters ?? [:]
                 meta = resolved
+                await loadRatings(meta: resolved, settings: settings)
                 await loadOMDbTitle(meta: resolved, settings: settings)
                 await enrichOMDbEpisodes(season: selectedSeason, settings: settings)
             } catch {
@@ -318,8 +319,7 @@ final class MetaDetailsViewModel {
     }
 
     private func loadRatings(meta: Meta, settings: AppSettings) async {
-        guard settings.mdblist.isUsable, let imdbId = meta.imdbId ?? idIfImdb(meta.id) else { return }
-        ratings = await MDBListClient.shared.ratings(imdbId: imdbId, apiKey: settings.mdblist.apiKey)
+        ratings = await MDBListClient.ratingsForViewer(imdbId: meta.imdbId, id: meta.id, type: meta.type, settings: settings)
     }
 
     /// Cinemeta ids are IMDb ids; other addons prefix their own namespace.
