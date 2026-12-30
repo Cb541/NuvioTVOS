@@ -305,11 +305,6 @@ final class TrackingSettingsStore: PreferenceStore {
         set { setString("mdblist_username", newValue) }
     }
 
-    var mdbListScrobbleEnabled: Bool {
-        get { bool("mdblist_scrobble_enabled", default: true) }
-        set { setBool("mdblist_scrobble_enabled", newValue) }
-    }
-
     var isMDBListAuthenticated: Bool { !mdbListAccessToken.isEmpty }
     var canStartMDBListAuth: Bool { !mdbListClientId.isEmpty }
 

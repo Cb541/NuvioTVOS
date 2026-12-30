@@ -168,12 +168,6 @@ struct TrackingSettingsContent: View {
                             ?? L10n.text("settings.integrations.mdblist_account", fallback: "MDBList account"),
                         tint: colors.success
                     )
-                    SettingsToggle(
-                        title: L10n.text("settings.integrations.report_watched", fallback: "Report watched"),
-                        subtitle: L10n.text("settings.integrations.report_watched_sub", fallback: "Synchronise playback progress and history"),
-                        systemImage: "dot.radiowaves.up.forward",
-                        isOn: $tracking.mdbListScrobbleEnabled
-                    )
                     SettingsRow(
                         title: L10n.text("settings.integrations.sign_out", fallback: "Sign out"),
                         subtitle: L10n.text("settings.integrations.sign_out_sub", fallback: "Remove the token from this device"),
