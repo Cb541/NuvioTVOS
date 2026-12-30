@@ -23,6 +23,10 @@ struct WatchProgress: Codable, Hashable, Identifiable {
 
     func isFinished(threshold: Double) -> Bool { fraction >= threshold }
 
+    func isInProgress(threshold: Double) -> Bool {
+        positionSeconds > 0 && !isFinished(threshold: threshold)
+    }
+
     var remainingSeconds: Double { max(0, durationSeconds - positionSeconds) }
 
     /// Shared translated label for the source picker and Continue Watching cards.
@@ -220,14 +224,24 @@ final class LibraryStore {
     ) -> [ContinueWatchingEntry] {
         let cutoff = Self.cutoffDate(withinDays: withinDays)
         let unfinished = progress.values
-            .filter { $0.fraction > 0.01 && !$0.isFinished(threshold: threshold) }
+            .filter { $0.isInProgress(threshold: threshold) }
             .filter { item in cutoff.map { item.updatedAt >= $0 } ?? true }
             .sorted { $0.updatedAt > $1.updatedAt }
+
+        // Overtaken partial episodes should no longer hide the next unwatched episode.
+        var completions: [String: [StaleResume.Completion]] = [:]
+        for item in progress.values where item.isFinished(threshold: threshold) {
+            guard let season = item.season, let episode = item.episode else { continue }
+            completions[item.contentId, default: []].append(
+                .init(season: season, episode: episode, completedAt: item.updatedAt)
+            )
+        }
 
         // One row per title — the most recent episode represents the whole series.
         var seenContent = Set<String>()
         var entries: [ContinueWatchingEntry] = []
         for item in unfinished {
+            if item.season != nil, !StaleResume.isActive(item, completions: completions[item.contentId] ?? [], fromFurthest: nextUp.fromFurthestEpisode) { continue }
             let contentKey = "\(item.contentType)|\(item.contentId)"
             guard !seenContent.contains(contentKey) else { continue }
             seenContent.insert(contentKey)

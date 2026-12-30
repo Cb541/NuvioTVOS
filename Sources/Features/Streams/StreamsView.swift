@@ -30,6 +30,8 @@ final class StreamsViewModel {
     /// External subtitle tracks, fetched alongside the streams and handed to the player.
     private(set) var subtitles: [Subtitle] = []
     private(set) var serverPlayback: ServerPlaybackSession?
+    private var requestSeason: Int?
+    private var requestEpisode: Int?
     var playbackSubtitles: [Subtitle] { serverPlayback?.subtitles ?? subtitles }
     /// Debrid links resolved ahead of the viewer choosing, keyed by `Stream.stableKey`.
     private(set) var preparedURLs: [String: String] = [:]
@@ -160,6 +162,8 @@ final class StreamsViewModel {
         queriedAddonCount = 0
         defer { isLoading = false }
         serverPlayback = nil
+        requestSeason = request.season
+        requestEpisode = request.episode
         if ServerItemRef.isServerId(request.videoId) {
             subtitles = []
             groups = await serverGroups(request: request, mediaServers: mediaServers)
@@ -238,7 +242,7 @@ final class StreamsViewModel {
             }
         }
 
-        var pluginGroups = await runPluginScrapers(request: request, settings: settings)
+        var pluginGroups = await runPluginScrapers(request: request, settings: settings, allowingCache: !retainingResults)
 
         // Parse once; both filtering and the row chips read from this.
         var parsed: [String: ParsedStreamAttributes] = [:]
@@ -312,7 +316,8 @@ final class StreamsViewModel {
 
     private func runPluginScrapers(
         request: StreamRequest,
-        settings: AppSettings
+        settings: AppSettings,
+        allowingCache: Bool
     ) async -> [AddonStreams] {
         guard !pluginScrapers.isEmpty else { return [] }
 
@@ -337,7 +342,8 @@ final class StreamsViewModel {
                         season: request.season,
                         episode: request.episode,
                         scraperId: scraper.id,
-                        tmdbApiKey: settings.tmdb.apiKey
+                        tmdbApiKey: settings.tmdb.apiKey,
+                        allowingCache: allowingCache
                     )
                     return (scraper, results)
                 }
@@ -430,12 +436,14 @@ final class StreamsViewModel {
                 let magnet = stream.torrentMagnetURI()
                 let fileIndex = stream.fileIdx
                 let filename = stream.behaviorHints?.filename
+                let season = requestSeason, episode = requestEpisode
                 group.addTask {
                     let url = try? await DebridClient.shared.resolvePlayableLink(
                         infoHash: infoHash,
                         magnetURI: magnet,
                         fileIndex: fileIndex,
                         preferredFileName: filename,
+                        season: season, episode: episode,
                         credential: credential
                     )
                     return (key, url)
@@ -489,6 +497,7 @@ final class StreamsViewModel {
                 magnetURI: stream.torrentMagnetURI(),
                 fileIndex: stream.fileIdx,
                 preferredFileName: stream.behaviorHints?.filename,
+                season: requestSeason, episode: requestEpisode,
                 credential: credential
             )
             return .success(url)

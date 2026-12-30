@@ -41,6 +41,24 @@ actor PluginRuntime {
     /// Guards against a runaway scraper pulling down a huge body.
     private let maxResponseBytes = 1024 * 1024
 
+    /// Finished runs, so the in-player Sources panel does not re-run every scraper that the
+    /// streams screen ran a moment ago. Addon streams already had this (`StremioClient`, the same
+    /// five minutes); plugins re-ran their whole search, network and all, on every open.
+    /// Upstream's 1.1.0-beta.10 fix to its own search cache is what pointed at the gap.
+    private struct CacheKey: Hashable {
+        var scraperId: String
+        var codeHash: Int
+        var configurationHash: Int
+        var tmdbId: String
+        var mediaType: String
+        var season: Int?
+        var episode: Int?
+    }
+    private var cache: [CacheKey: (results: [LocalScraperResult], at: Date)] = [:]
+    static let cacheTTL: TimeInterval = 5 * 60
+    private static let cacheLimit = 60
+
+    /// - Parameter allowingCache: `false` for an explicit refresh, which asks for a new search.
     func execute(
         code: String,
         tmdbId: String,
@@ -49,8 +67,40 @@ actor PluginRuntime {
         episode: Int?,
         scraperId: String,
         settings: [String: Any] = [:],
-        tmdbApiKey: String = ""
+        tmdbApiKey: String = "",
+        allowingCache: Bool = true
     ) async -> [LocalScraperResult] {
+        let config = try? JSONSerialization.data(withJSONObject: settings, options: [.sortedKeys])
+        var configHasher = Hasher()
+        configHasher.combine(config)
+        configHasher.combine(tmdbApiKey)
+        let key = CacheKey(
+            scraperId: scraperId, codeHash: code.hashValue, configurationHash: configHasher.finalize(), tmdbId: tmdbId,
+            mediaType: mediaType, season: season, episode: episode
+        )
+        if allowingCache, config != nil, let hit = cache[key], Date().timeIntervalSince(hit.at) < Self.cacheTTL {
+            return hit.results
+        }
+        let results = await run(
+            key: key, code: code, settings: settings, tmdbApiKey: tmdbApiKey
+        )
+        // An empty run is often a scraper's site being slow or down, so it is not remembered:
+        // the next open should try again rather than show nothing for five minutes.
+        if config != nil, !results.isEmpty {
+            if cache.count >= Self.cacheLimit,
+               let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key {
+                cache.removeValue(forKey: oldest)
+            }
+            cache[key] = (results, Date())
+        }
+        return results
+    }
+
+    private func run(
+        key: CacheKey, code: String, settings: [String: Any], tmdbApiKey: String
+    ) async -> [LocalScraperResult] {
+        let tmdbId = key.tmdbId, mediaType = key.mediaType
+        let season = key.season, episode = key.episode, scraperId = key.scraperId
         let work = Task.detached(priority: .userInitiated) { [self] in
             run(
                 code: code, tmdbId: tmdbId, mediaType: mediaType,
@@ -165,10 +215,9 @@ actor PluginRuntime {
         if (typeof globalThis.self === 'undefined') globalThis.self = globalThis;
         if (typeof globalThis.module === 'undefined') globalThis.module = { exports: {} };
         if (typeof globalThis.exports === 'undefined') globalThis.exports = globalThis.module.exports;
-        // Android bundles crypto-js. The native bridge supplies the commonly-used subset:
-        // WordArray encoders, MD5/SHA hashes and HMACs, PBKDF2, and AES CBC/ECB/GCM. Keeping the
-        // primitives native avoids shipping a large JavaScript cipher implementation on tvOS;
-        // uncommon legacy algorithms below fail explicitly instead of returning corrupt bytes.
+        // Android bundles crypto-js. The native bridge supplies the full cipher & hash subset:
+        // WordArray encoders, MD5/SHA hashes and HMACs, PBKDF2, AES CBC/ECB/GCM, DES, and TripleDES.
+        // Keeping the primitives native avoids shipping a large JavaScript cipher implementation.
         if (typeof globalThis.CryptoJS === 'undefined') {
             function NuvioWordArray(base64) {
                 this.__nuvio_base64 = base64 || '';
@@ -290,50 +339,50 @@ actor PluginRuntime {
                 var iterations = Math.max(1, Number(options.iterations) || 1000);
                 return wordArray(__crypto_pbkdf2(bytes(password), bytes(salt), iterations, keySize * 4, algorithmName(options.hasher)));
             };
-            NuvioCrypto.AES = {
-                encrypt: function(message, key, options) {
-                    options = options || {};
-                    var salt, keyBytes, ivBytes;
-                    if (typeof key === 'string') {
-                        salt = options.salt || NuvioCrypto.lib.WordArray.random(8);
-                        var derived = evpKdf(wordArray(__crypto_utf8_to_base64(key)), salt, 32, 16);
-                        keyBytes = derived.key;
-                        ivBytes = options.iv || derived.iv;
-                    } else {
-                        keyBytes = key;
-                        ivBytes = options.iv || wordArray('');
+            function blockCipher(nativeFn, keySize, ivSize) {
+                return {
+                    encrypt: function(message, key, options) {
+                        options = options || {};
+                        var salt, keyBytes, ivBytes;
+                        if (typeof key === 'string') {
+                            salt = options.salt || NuvioCrypto.lib.WordArray.random(8);
+                            var derived = evpKdf(wordArray(__crypto_utf8_to_base64(key)), salt, keySize, ivSize);
+                            keyBytes = derived.key;
+                            ivBytes = options.iv || derived.iv;
+                        } else {
+                            keyBytes = key;
+                            ivBytes = options.iv || wordArray('');
+                        }
+                        var mode = options.mode || NuvioCrypto.mode.CBC;
+                        if (options.padding === NuvioCrypto.pad.NoPadding) mode += '-NoPadding';
+                        return cipherParams(
+                            wordArray(nativeFn(true, mode, bytes(keyBytes), bytes(ivBytes), bytes(message))),
+                            keyBytes, ivBytes, salt, mode
+                        );
+                    },
+                    decrypt: function(cipher, key, options) {
+                        options = options || {};
+                        var params = typeof cipher === 'string' ? NuvioCrypto.format.OpenSSL.parse(cipher) : cipher;
+                        var salt, keyBytes, ivBytes;
+                        if (typeof key === 'string') {
+                            salt = options.salt || params.salt;
+                            if (!salt) throw new Error('Passphrase ciphertext has no OpenSSL salt');
+                            var derived = evpKdf(wordArray(__crypto_utf8_to_base64(key)), salt, keySize, ivSize);
+                            keyBytes = derived.key;
+                            ivBytes = options.iv || derived.iv;
+                        } else {
+                            keyBytes = key;
+                            ivBytes = options.iv || wordArray('');
+                        }
+                        var mode = options.mode || NuvioCrypto.mode.CBC;
+                        if (options.padding === NuvioCrypto.pad.NoPadding) mode += '-NoPadding';
+                        return wordArray(nativeFn(false, mode, bytes(keyBytes), bytes(ivBytes), bytes(params.ciphertext || params)));
                     }
-                    var mode = options.mode || NuvioCrypto.mode.CBC;
-                    if (options.padding === NuvioCrypto.pad.NoPadding) mode += '-NoPadding';
-                    return cipherParams(
-                        wordArray(__crypto_aes(true, mode, bytes(keyBytes), bytes(ivBytes), bytes(message))),
-                        keyBytes, ivBytes, salt, mode
-                    );
-                },
-                decrypt: function(cipher, key, options) {
-                    options = options || {};
-                    var params = typeof cipher === 'string' ? NuvioCrypto.format.OpenSSL.parse(cipher) : cipher;
-                    var salt, keyBytes, ivBytes;
-                    if (typeof key === 'string') {
-                        salt = options.salt || params.salt;
-                        if (!salt) throw new Error('AES passphrase ciphertext has no OpenSSL salt');
-                        var derived = evpKdf(wordArray(__crypto_utf8_to_base64(key)), salt, 32, 16);
-                        keyBytes = derived.key;
-                        ivBytes = options.iv || derived.iv;
-                    } else {
-                        keyBytes = key;
-                        ivBytes = options.iv || wordArray('');
-                    }
-                    var mode = options.mode || NuvioCrypto.mode.CBC;
-                    if (options.padding === NuvioCrypto.pad.NoPadding) mode += '-NoPadding';
-                    return wordArray(__crypto_aes(false, mode, bytes(keyBytes), bytes(ivBytes), bytes(params.ciphertext || params)));
-                }
-            };
-            function cipherUnavailable() {
-                throw new Error('This legacy cipher is not available in the tvOS plugin runtime');
+                };
             }
-            NuvioCrypto.DES = { encrypt: cipherUnavailable, decrypt: cipherUnavailable };
-            NuvioCrypto.TripleDES = { encrypt: cipherUnavailable, decrypt: cipherUnavailable };
+            NuvioCrypto.AES = blockCipher(__crypto_aes, 32, 16);
+            NuvioCrypto.DES = blockCipher(__crypto_des, 8, 8);
+            NuvioCrypto.TripleDES = blockCipher(__crypto_3des, 24, 8);
             globalThis.CryptoJS = NuvioCrypto;
         }
         if (typeof globalThis.require === 'undefined') {
@@ -527,8 +576,11 @@ private final class PluginBridge {
             }
             if let body = options["body"] as? String { request.httpBody = body.data(using: .utf8) }
         }
+        // Upstream's default for a provider's `fetch` has always been a browser string: the sites
+        // providers scrape commonly refuse anything else, so `NuvioTV/1.0` failed where theirs
+        // worked. 1.2.0-beta.5 (ee4196cf) appends the app token sites can identify Nuvio by.
         if request.value(forHTTPHeaderField: "User-Agent") == nil {
-            request.setValue("NuvioTV/1.0", forHTTPHeaderField: "User-Agent")
+            request.setValue(PluginUserAgent.runtime, forHTTPHeaderField: "User-Agent")
         }
 
         let semaphore = DispatchSemaphore(value: 0)
@@ -748,6 +800,28 @@ private final class PluginBridge {
             )?.base64EncodedString() ?? ""
         }
         context.setObject(aes, forKeyedSubscript: "__crypto_aes" as NSString)
+
+        let des: @convention(block) (Bool, String, String, String, String) -> String = {
+            encrypting, mode, keyBase64, ivBase64, inputBase64 in
+            let key = Data(base64Encoded: keyBase64, options: .ignoreUnknownCharacters) ?? Data()
+            let iv = Data(base64Encoded: ivBase64, options: .ignoreUnknownCharacters) ?? Data()
+            let input = Data(base64Encoded: inputBase64, options: .ignoreUnknownCharacters) ?? Data()
+            return PluginCrypto.des(
+                encrypting: encrypting, mode: mode, key: key, iv: iv, input: input
+            )?.base64EncodedString() ?? ""
+        }
+        context.setObject(des, forKeyedSubscript: "__crypto_des" as NSString)
+
+        let tripleDES: @convention(block) (Bool, String, String, String, String) -> String = {
+            encrypting, mode, keyBase64, ivBase64, inputBase64 in
+            let key = Data(base64Encoded: keyBase64, options: .ignoreUnknownCharacters) ?? Data()
+            let iv = Data(base64Encoded: ivBase64, options: .ignoreUnknownCharacters) ?? Data()
+            let input = Data(base64Encoded: inputBase64, options: .ignoreUnknownCharacters) ?? Data()
+            return PluginCrypto.tripleDES(
+                encrypting: encrypting, mode: mode, key: key, iv: iv, input: input
+            )?.base64EncodedString() ?? ""
+        }
+        context.setObject(tripleDES, forKeyedSubscript: "__crypto_3des" as NSString)
     }
 
     private static func digest(algorithm: String, message: Data, key: Data) -> Data? {
@@ -778,5 +852,20 @@ private final class PluginBridge {
             index = next
         }
         return data
+    }
+}
+
+/// The User-Agents plugin traffic identifies with (upstream ee4196cf, updated 05c239e4d in 1.2.0-beta.10).
+enum PluginUserAgent {
+    static var version: String {
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?.nilIfBlank ?? "dev"
+    }
+
+    /// Repository manifests and provider downloads.
+    static var repository: String { "NuvioTV/\(version)" }
+
+    /// A provider's own requests, when it sets none.
+    static var runtime: String {
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 NuvioTV/\(version)"
     }
 }

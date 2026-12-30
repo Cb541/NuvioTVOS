@@ -67,12 +67,20 @@ final class MetaDetailsViewModel {
         }
 
         if fromFurthest {
-            // Anchor on the last episode with any recorded progress, then take what follows.
-            let touched = watchable.lastIndex { library.progress(forVideoId: $0.id) != nil }
-            if let touched {
-                if !isWatched(watchable[touched]) { return watchable[touched] }
-                let next = watchable.index(after: touched)
-                return next < watchable.count ? watchable[next] : watchable[touched]
+            // Anchor on the last episode with any recorded progress — unless something is still
+            // in progress and at least as recent, which outranks it. See `NextUpAnchor`.
+            let entries = watchable.compactMap { library.progress(forVideoId: $0.id) }
+            let furthest = watchable.last { library.progress(forVideoId: $0.id) != nil }
+            let anchor = NextUpAnchor.resolve(
+                furthest: furthest.flatMap { library.progress(forVideoId: $0.id) },
+                entries: entries,
+                threshold: threshold,
+                fromFurthest: true
+            )
+            if let anchor, let index = watchable.firstIndex(where: { $0.id == anchor.videoId }) {
+                if !isWatched(watchable[index]) { return watchable[index] }
+                let next = watchable.index(after: index)
+                return next < watchable.count ? watchable[next] : watchable[index]
             }
         }
         return watchable.first { !isWatched($0) } ?? watchable.first

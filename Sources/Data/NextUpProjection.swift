@@ -140,3 +140,92 @@ struct NextUpOptions: Equatable {
     /// `dismissed_next_up_keys`.
     var dismissedKeys: [String] = []
 }
+
+/// Which recorded position the *Play* button on a series should resume from.
+///
+/// Port of `resolveNextToWatchLatestProgress`, added upstream on 25 September and describing a
+/// defect we shipped too. `next_up_from_furthest_episode` anchors on the **deepest episode the
+/// viewer has touched**, which is the right answer for the case it was written for — a rewatch
+/// of an early episode should not drag a series backwards — and the wrong one as soon as the
+/// deepest touched episode is *finished*:
+///
+/// > Watch S05E01 to the end, then start S02E03 and stop halfway. The furthest anchor is still
+/// > S05E01, it is watched, so *Play* offers S05E02 — and the episode actually in progress is
+/// > not reachable from the button at all.
+///
+/// The fix is to let an in-progress episode outrank the positional anchor when it is at least as
+/// recent. Both halves of that matter: recency alone would break the rewatch case the preference
+/// exists for, and position alone is the bug above.
+enum NextUpAnchor {
+    /// The same rule as the Continue Watching rail and the player: see
+    /// `WatchProgress.isInProgress`. This used a 2% floor of its own, so an episode at 1.5% was on
+    /// the rail while *Play* skipped past it.
+    static func isResumable(_ progress: WatchProgress, threshold: Double) -> Bool {
+        progress.isInProgress(threshold: threshold)
+    }
+
+    /// - Parameters:
+    ///   - furthest: the deepest touched episode's row, whatever its state.
+    ///   - entries: every recorded row for this series.
+    ///   - fromFurthest: mirrors `next_up_from_furthest_episode` (`eb3a0901b`). A stale
+    ///     in-progress episode superseded by a newer completion is ignored so Next Up wins,
+    ///     matching Continue Watching (`StaleResume`).
+    static func resolve(
+        furthest: WatchProgress?,
+        entries: [WatchProgress],
+        threshold: Double,
+        fromFurthest: Bool = false
+    ) -> WatchProgress? {
+        let completions: [StaleResume.Completion] = entries.compactMap { progress in
+            guard let season = progress.season, let episode = progress.episode,
+                  progress.isFinished(threshold: threshold) else { return nil }
+            return StaleResume.Completion(season: season, episode: episode, completedAt: progress.updatedAt)
+        }
+        // Ties go to the deeper episode: two rows written in the same second are a binge, and
+        // the later episode is the one the viewer got to.
+        let resumable = entries
+            .filter {
+                isResumable($0, threshold: threshold)
+                    && StaleResume.isActive($0, completions: completions, fromFurthest: fromFurthest)
+            }
+            .max {
+                ($0.updatedAt, $0.season ?? 0, $0.episode ?? 0)
+                    < ($1.updatedAt, $1.season ?? 0, $1.episode ?? 0)
+            }
+        guard let resumable else { return furthest }
+        guard let furthest else { return resumable }
+        // A finished anchor has nothing left to resume, so any active in-progress row beats it.
+        guard isResumable(furthest, threshold: threshold) else { return resumable }
+        return resumable.updatedAt >= furthest.updatedAt ? resumable : furthest
+    }
+}
+
+/// Whether a half-watched episode still speaks for its series on Continue Watching.
+///
+/// Port of upstream's `shouldTreatAsActiveInProgressForNextUpSuppression` (1.2.0-beta.5,
+/// c894e43c, 70f3522c, 199c12b9), describing a defect we shipped too. The rail lets one row
+/// represent a series, and an in-progress row always won, so a position abandoned in S01E05
+/// kept the series on E05 after the viewer had finished E06, E07 and E08 — and Next Up, which
+/// would have offered E09, never appeared.
+///
+/// A resume is stale once an episode was **finished after it**. With `fromFurthest` off, any
+/// later finish is enough; with it on, only one at or past the resume's own position, so going
+/// back to rewatch an early episode does not bury the one actually in progress further on.
+enum StaleResume {
+    struct Completion: Equatable {
+        var season: Int
+        var episode: Int
+        var completedAt: Date
+    }
+
+    static func isActive(
+        _ progress: WatchProgress,
+        completions: [Completion],
+        fromFurthest: Bool
+    ) -> Bool {
+        let newer = completions.filter { $0.completedAt > progress.updatedAt }
+        guard fromFurthest else { return newer.isEmpty }
+        guard let season = progress.season, let episode = progress.episode else { return true }
+        return !newer.contains { $0.season > season || ($0.season == season && $0.episode >= episode) }
+    }
+}
