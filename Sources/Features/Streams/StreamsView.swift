@@ -36,6 +36,114 @@ final class StreamsViewModel {
     /// Debrid links resolved ahead of the viewer choosing, keyed by `Stream.stableKey`.
     private(set) var preparedURLs: [String: String] = [:]
 
+    private(set) var verifiedAudio: [String: StreamAudioVerification] = [:]
+    private(set) var isCheckingAudio = false
+    private var audioGeneration = UUID()
+
+    /// Do not probe external pages, personal server URLs, unresolved torrents or streams
+    /// whose playback headers cannot safely be replayed in a background request.
+    private func probeURL(for stream: Stream) -> URL? {
+        guard stream.serverTarget == nil, !stream.isYouTube, !stream.isExternal,
+              stream.behaviorHints?.proxyHeaders?.request?.isEmpty != false,
+              let raw = stream.streamURL() ?? preparedURLs[stream.stableKey],
+              let url = URL(string: raw),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host != nil, !["m3u8", "mpd"].contains(url.pathExtension.lowercased())
+        else { return nil }
+        return url
+    }
+
+    func hasUncheckedAudio(addonName: String?) -> Bool {
+        let streams = addonName.map { name in
+            groups.filter { $0.addonName == name }.flatMap(\.streams)
+        } ?? orderedStreams
+        return streams.contains { verifiedAudio[$0.stableKey] == nil && probeURL(for: $0) != nil }
+    }
+
+    private func hasEAC3(_ stream: Stream) -> Bool {
+        verifiedAudio[stream.stableKey] == .confirmedEAC3
+    }
+
+    /// Stable partition: keep the user's existing quality ordering and provider grouping.
+    /// Positive audio checks are the only thing that can move a row or provider.
+    func audioPrioritizedGroups(enabled: Bool) -> [AddonStreams] {
+        guard enabled else { return groups }
+        let ordered = groups.map { group -> AddonStreams in
+            var output = group
+            output.streams = group.streams.filter(hasEAC3) + group.streams.filter { !hasEAC3($0) }
+            return output
+        }
+        return ordered.filter { $0.streams.contains(where: hasEAC3) }
+            + ordered.filter { !$0.streams.contains(where: hasEAC3) }
+    }
+
+    func badges(for stream: Stream, verifyingAudio: Bool) -> [StreamBadge] {
+        let badges = ruleBadges[stream.stableKey] ?? []
+        guard verifyingAudio else { return badges }
+        // The imported E-AC-3 rule only knows the filename. In verification mode it
+        // must not masquerade as the actual, checked track.
+        let others = badges.filter { badge in
+            let name = badge.name.uppercased().filter { $0.isLetter || $0.isNumber }
+            return name != "EAC3" && name != "EAC3AUDIO"
+        }
+        guard hasEAC3(stream) else { return others }
+        let badge = StreamBadge(name: "E-AC-3 ✓", tagColor: "#00000000",
+                                tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2")
+        return [badge] + others
+    }
+
+    /// A small batch with at most three concurrent range requests. The viewer can
+    /// request another batch without automatically resolving additional torrents.
+    func verifyReadyAudio(settings: AppSettings, limit: Int = 8, addonName: String? = nil) async {
+        guard settings.streamBadges.prioritizeEAC3, !isLoading, !isCheckingAudio, !Task.isCancelled, limit > 0 else { return }
+        let generation = audioGeneration
+        let eligible = groups.filter { addonName == nil || $0.addonName == addonName }
+            .map { group in
+                group.streams.compactMap { stream -> (key: String, url: URL)? in
+                    guard verifiedAudio[stream.stableKey] == nil, let url = probeURL(for: stream) else { return nil }
+                    return (stream.stableKey, url)
+                }
+            }
+        // Give every provider a chance instead of spending the whole initial budget
+        // on the alphabetically first addon.
+        var candidates: [(key: String, url: URL)] = []
+        var seen = Set<String>()
+        for index in 0..<(eligible.map(\.count).max() ?? 0) {
+            for bucket in eligible where index < bucket.count {
+                let candidate = bucket[index]
+                if seen.insert(candidate.key).inserted { candidates.append(candidate) }
+                if candidates.count == limit { break }
+            }
+            if candidates.count == limit { break }
+        }
+        guard !candidates.isEmpty else { return }
+        isCheckingAudio = true
+        defer {
+            if generation == audioGeneration { isCheckingAudio = false }
+        }
+        for start in stride(from: 0, to: candidates.count, by: 3) {
+            guard !Task.isCancelled, generation == audioGeneration,
+                  settings.streamBadges.prioritizeEAC3 else { return }
+            let batch = candidates[start..<min(start + 3, candidates.count)]
+            await withTaskGroup(of: (String, StreamAudioVerification).self) { group in
+                for candidate in batch {
+                    group.addTask {
+                        (candidate.key, await StreamAudioProbe.shared.verify(candidate.url))
+                    }
+                }
+                var completed: [String: StreamAudioVerification] = [:]
+                for await (key, result) in group { completed[key] = result }
+                guard !Task.isCancelled, generation == audioGeneration else { return }
+                verifiedAudio.merge(completed) { _, new in new }
+            }
+        }
+    }
+
+    func cancelAudioVerification() {
+        audioGeneration = UUID()
+        isCheckingAudio = false
+    }
+
     private let client: StremioClient
 
     init(client: StremioClient = .shared) {
@@ -148,6 +256,10 @@ final class StreamsViewModel {
         mediaServers: MediaServerStore? = nil
     ) async {
         isLoading = true
+        audioGeneration = UUID()
+        verifiedAudio = [:]
+        isCheckingAudio = false
+        preparedURLs = [:]
         if !retainingResults {
             groups = []
             cacheStates = [:]
@@ -417,6 +529,7 @@ final class StreamsViewModel {
     /// torrent starts a download on the account, which is not something to do speculatively on
     /// the viewer's behalf.
     func prepareInstantPlayback(settings: AppSettings) async {
+        let generation = audioGeneration
         let limit = settings.debrid.instantPlaybackPreparationLimit
         guard limit > 0, settings.debrid.enabled,
               let credential = settings.debrid.activeResolver
@@ -450,7 +563,7 @@ final class StreamsViewModel {
                 }
             }
             for await (key, url) in group {
-                guard let url else { continue }
+                guard generation == audioGeneration, !Task.isCancelled, let url else { continue }
                 preparedURLs[key] = url
             }
         }
@@ -529,8 +642,9 @@ struct StreamsView: View {
     @State private var handOff: HandOffRequest?
 
     private var displayedGroups: [AddonStreams] {
-        guard let selectedAddon else { return model.groups }
-        return model.groups.filter { $0.addonName == selectedAddon }
+        let groups = model.audioPrioritizedGroups(enabled: settings.streamBadges.prioritizeEAC3)
+        guard let selectedAddon else { return groups }
+        return groups.filter { $0.addonName == selectedAddon }
     }
 
     var body: some View {
@@ -556,6 +670,7 @@ struct StreamsView: View {
                 router.play(pending.playback)
             }
         }
+        .onDisappear { model.cancelAudioVerification() }
         .task {
             // Handed in rather than read inside the model: the store is main-actor state and
             // the model runs the scrapers off it.
@@ -571,7 +686,21 @@ struct StreamsView: View {
             await autoPlayIfConfigured()
             // Auto-play gets first refusal; whatever it did not take is prepared behind the
             // list, so the source the viewer picks by hand is likely to start immediately too.
-            await model.prepareInstantPlayback(settings: settings)
+            await prepareAndVerifyAudio()
+        }
+    }
+
+    private func prepareAndVerifyAudio() async {
+        guard !Task.isCancelled, !didAutoPlay else { return }
+        // Playback preparation remains governed by the existing cached-only setting.
+        // Probe any already available HTTP sources while preparation runs.
+        async let prepared: Void = model.prepareInstantPlayback(settings: settings)
+        if settings.streamBadges.prioritizeEAC3 {
+            await model.verifyReadyAudio(settings: settings, limit: 8)
+        }
+        await prepared
+        if settings.streamBadges.prioritizeEAC3 {
+            await model.verifyReadyAudio(settings: settings, limit: 4)
         }
     }
 
@@ -758,6 +887,25 @@ struct StreamsView: View {
                 sourceFilter("All", isSelected: selectedAddon == nil) {
                     selectedAddon = nil
                 }
+                sourceFilter("E-AC-3 priority", isSelected: settings.streamBadges.prioritizeEAC3) {
+                    settings.streamBadges.prioritizeEAC3.toggle()
+                    if settings.streamBadges.prioritizeEAC3 && !model.isLoading {
+                        Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
+                    }
+                }
+                if settings.streamBadges.prioritizeEAC3 && !model.isLoading &&
+                    (model.isCheckingAudio || model.hasUncheckedAudio(addonName: selectedAddon)) {
+                    if model.isCheckingAudio {
+                        Text("Checking audio…")
+                            .nuvioText(NuvioTextStyles.metadata)
+                            .foregroundStyle(colors.textSecondary)
+                            .padding(.horizontal, NuvioTheme.spacing.sm)
+                    } else {
+                        sourceFilter("Check more audio", isSelected: false) {
+                            Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
+                        }
+                    }
+                }
                 ForEach(model.groups) { group in
                     sourceFilter(group.addonName, isSelected: selectedAddon == group.addonName) {
                         selectedAddon = group.addonName
@@ -866,6 +1014,7 @@ struct StreamsView: View {
     }
 
     private func reload() async {
+        guard !model.isLoading else { return }
         let previousAddon = selectedAddon
         await model.load(
             request: request, addonStore: addons, settings: settings, retainingResults: true, mediaServers: mediaServers
@@ -875,6 +1024,7 @@ struct StreamsView: View {
         // failure rather than a filter.
         selectedAddon = model.groups.contains { $0.addonName == previousAddon } ? previousAddon : nil
         await autoPlayIfConfigured()
+        await prepareAndVerifyAudio()
     }
 
     /// The follow-on episode, rebuilt from the current request so the player can chain.
@@ -1021,7 +1171,7 @@ private struct StreamGroupSection: View {
                     StreamRow(
                         stream: stream,
                         attributes: model.attributes[stream.stableKey],
-                        ruleBadges: model.ruleBadges[stream.stableKey] ?? [],
+                        ruleBadges: model.badges(for: stream, verifyingAudio: settings.streamBadges.prioritizeEAC3),
                         cache: model.cacheState(for: stream),
                         isResolving: model.resolvingKey == stream.stableKey,
                         action: { onSelect(stream) }
@@ -1261,7 +1411,12 @@ private struct StreamRow: View {
         // A pack that names Atmos and an app chip that says Atmos are the same fact twice. The
         // imported one wins, because the viewer asked for it by name.
         let claimed = Set(ruleBadges.map { $0.name.lowercased() })
-        return badges.filter { !isDescribed($0.text) && !claimed.contains($0.text.lowercased()) }
+        let confirmed = claimed.contains("e-ac-3 ✓")
+        return badges.filter {
+            let label = $0.text.lowercased()
+            return !isDescribed($0.text) && !claimed.contains(label)
+                && !(confirmed && ["dd+", "ddp", "e-ac-3", "eac3", "dolby digital plus"].contains(label))
+        }
     }
 
     /// The debrid state and the seeder count are not the addon's to describe: one comes from

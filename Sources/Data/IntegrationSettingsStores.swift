@@ -574,6 +574,12 @@ final class SkipIntroSettingsStore: PreferenceStore {
 final class StreamBadgeSettingsStore: PreferenceStore {
     init() { super.init(namespace: "streambadge") }
 
+    /// Prioritise actual E-AC-3 tracks, not release-name guesses.
+    var prioritizeEAC3: Bool {
+        get { bool("prioritize_eac3", default: true) }
+        set { setBool("prioritize_eac3", newValue) }
+    }
+
     var placement: StreamBadgePlacement {
         get { option("stream_badge_placement", default: .inline) }
         set { setOption("stream_badge_placement", newValue) }

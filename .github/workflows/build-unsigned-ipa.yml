@@ -34,6 +34,28 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i tvos || true
 
+      - name: Test stream audio verification (native Swift)
+        timeout-minutes: 4
+        run: |
+          set -euo pipefail
+          package="$RUNNER_TEMP/nuvio-audio-tests"
+          mkdir -p "$package/Sources/Nuvio" "$package/Tests/NuvioTests"
+          cp Sources/Data/StreamAudioProbe.swift "$package/Sources/Nuvio/"
+          cp Tests/StreamAudioMetadataTests.swift "$package/Tests/NuvioTests/"
+          cat > "$package/Package.swift" <<'SWIFT'
+          // swift-tools-version: 5.9
+          import PackageDescription
+          let package = Package(
+              name: "NuvioAudioChecks",
+              platforms: [.macOS(.v12)],
+              targets: [
+                  .target(name: "Nuvio"),
+                  .testTarget(name: "NuvioTests", dependencies: ["Nuvio"])
+              ]
+          )
+          SWIFT
+          xcrun swift test --package-path "$package" --jobs 2
+
       - name: Fetch playback frameworks
         run: |
           chmod +x Scripts/fetch-mpv.sh
