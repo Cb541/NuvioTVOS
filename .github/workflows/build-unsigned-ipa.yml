@@ -51,6 +51,7 @@ jobs:
         run: xcodegen generate
 
       - name: Build unsigned archive
+        timeout-minutes: 25
         run: |
           rm -rf build
           mkdir -p build
@@ -63,6 +64,7 @@ jobs:
             -sdk appletvos \
             -destination 'generic/platform=tvOS' \
             -archivePath build/NuvioTVOS.xcarchive \
+            SWIFT_COMPILATION_MODE=singlefile \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" 2>&1 | tee build/xcodebuild.log
