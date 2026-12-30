@@ -16,6 +16,64 @@ final class MDBListBackportTests: XCTestCase {
         XCTAssertEqual(progress?.durationSeconds, 7200)
     }
 
+    func testImportedProgressMapsToLocalEpisodeAndPreservesDuration() {
+        let remote = WatchProgress(contentId: "tt1234567", contentType: "series",
+            videoId: "tt1234567:2:4", season: 2, episode: 4,
+            positionSeconds: 45, durationSeconds: 100, updatedAt: Date(), percentageOnly: true)
+        let mapped = LibraryStore.mappedMDBListProgress(remote, contentId: "tmdb:42",
+                                                       episodeVideoId: "custom-episode-204")
+        XCTAssertEqual(mapped.contentId, "tmdb:42")
+        XCTAssertEqual(mapped.videoId, "custom-episode-204")
+        var previous = mapped
+        previous.durationSeconds = 2400
+        previous.positionSeconds = 120
+        previous.percentageOnly = false
+        let merged = LibraryStore.preservingKnownDuration(mapped, previous: previous)
+        XCTAssertEqual(merged.durationSeconds, 2400)
+        XCTAssertEqual(merged.positionSeconds, 1080, accuracy: 0.001)
+        XCTAssertEqual(merged.percentageOnly, false)
+    }
+
+    func testNestedPlaybackCanUseShowSeasonAndDisplayTitle() throws {
+        let data = Data(#"[{"id":12,"type":"episode","progress":40,"updated_at_ts":1735689600000,"show":{"title":"Example","ids":{"imdb":"tt1234567"},"season":{"number":2,"episode":{"number":4,"runtime":24}}}}]"#.utf8)
+        let item = try XCTUnwrap(MDBListClient.decodePlayback(data).first)
+        XCTAssertEqual(item.title, "Example")
+        XCTAssertEqual(item.season, 2)
+        XCTAssertEqual(item.episode, 4)
+        XCTAssertEqual(item.runtimeMinutes, 24)
+        XCTAssertEqual(item.updatedAt, Date(timeIntervalSince1970: 1735689600))
+    }
+
+    func testUndatedPlaybackDoesNotInventANewWatchTimestamp() {
+        let item = MDBListClient.PlaybackEntry(contentId: "tt1234567", contentType: .movie, season: nil,
+            episode: nil, progressPercent: 25, runtimeMinutes: nil, updatedAt: nil, playbackId: nil)
+        XCTAssertEqual(RemoteProgressService.progress(from: item)?.updatedAt, .distantPast)
+    }
+
+    func testCompanionHandoffAndReceipt() throws {
+        let session = ExternalPlaybackSession(id: UUID(), createdAt: Date(),
+            contentId: "tt1234567", contentType: "series", videoId: "episode4",
+            season: 2, episode: 4, imdbId: "tt1234567")
+        let callback = try XCTUnwrap(session.callbackURL)
+        let handoff = try XCTUnwrap(ExternalPlayer.nuvioNative.playbackURL(
+            for: "https://example.invalid/movie.mkv", title: "Example",
+            resumePercent: 35, callbackURL: callback))
+        let params = URLComponents(url: handoff, resolvingAgainstBaseURL: false)?.queryItems
+        XCTAssertEqual(params?.first(where: { $0.name == "callback" })?.value, callback.absoluteString)
+        XCTAssertEqual(params?.first(where: { $0.name == "resumePercent" })?.value, "35.0")
+        XCTAssertNil(params?.first(where: { $0.name == "resume" }))
+        let valid = try XCTUnwrap(URL(string: callback.absoluteString + "&position=120&duration=1800"))
+        let receipt = try XCTUnwrap(ExternalPlaybackReceipt.parse(valid))
+        XCTAssertEqual(receipt.sessionId, session.id)
+        XCTAssertEqual(receipt.position, 120)
+        XCTAssertEqual(receipt.duration, 1800)
+        for args in ["&position=nan&duration=1800", "&position=2000&duration=1800",
+                     "&position=120&duration=0", "&position=120&position=130&duration=1800"] {
+            let invalid = try XCTUnwrap(URL(string: callback.absoluteString + args))
+            XCTAssertNil(ExternalPlaybackReceipt.parse(invalid))
+        }
+    }
+
     func testGroupedWatchedResponse() throws {
         let data = Data("""
         {"movies":[{"movie":{"ids":{"imdbid":"tt1234567"}},"last_watched_at":"2025-01-02T03:04:05Z"}],

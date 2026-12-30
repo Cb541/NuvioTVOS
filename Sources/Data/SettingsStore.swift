@@ -229,7 +229,10 @@ final class AppSettings {
             showsRatings: layout.homeRatingsVisibility.showsRatings,
             collectionLandscapeWidth: dp(CGFloat(layout.collectionLandscapeWidthDp)),
             collectionLandscapeHeight: dp(CGFloat(layout.collectionLandscapeHeightDp)),
-            collectionLandscapeCornerRadius: dp(CGFloat(layout.collectionLandscapeCornerRadiusDp))
+            collectionLandscapeCornerRadius: dp(CGFloat(layout.collectionLandscapeCornerRadiusDp)),
+            collectionSquareWidth: dp(CGFloat(layout.collectionSquareWidthDp)),
+            collectionSquareHeight: dp(CGFloat(layout.collectionSquareHeightDp)),
+            collectionSquareCornerRadius: dp(CGFloat(layout.collectionSquareCornerRadiusDp))
         )
     }
 

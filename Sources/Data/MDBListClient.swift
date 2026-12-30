@@ -92,6 +92,7 @@ actor MDBListClient {
         let updatedAt: Date?
         /// MDBList's own row id, needed to delete the resume point.
         let playbackId: Int?
+        var title: String? = nil
     }
 
     struct WatchedEntry: Sendable {
@@ -100,6 +101,7 @@ actor MDBListClient {
         let season: Int?
         let episode: Int?
         let watchedAt: Date?
+        var title: String? = nil
     }
 
     enum ScrobbleAction: String, Sendable { case start, pause, stop }
@@ -730,8 +732,15 @@ actor MDBListClient {
     /// Decode both the documented nested episode response and older flat responses.
     private struct PlaybackWireEntry: Decodable {
         struct Media: Decodable {
+            struct Season: Decodable {
+                let number: FlexibleValue?
+                let episode: Episode?
+            }
             let ids: IdsPayload?
             let runtime: FlexibleValue?
+            let title: String?
+            let name: String?
+            let season: Season?
         }
         struct Episode: Decodable {
             let season: Int?
@@ -769,19 +778,23 @@ actor MDBListClient {
                   progress.isFinite else { return nil }
             let isMovie = type?.lowercased() == "movie" || movie != nil
             let resolvedSeason = episode?.season ?? season?.text.flatMap(Int.init)
-            let number = episode?.number
+                ?? show?.season?.number?.text.flatMap(Int.init)
+            let number = episode?.number ?? show?.season?.episode?.number
             guard isMovie || (resolvedSeason != nil && number != nil) else { return nil }
             let minutes = runtime?.text.flatMap(Int.init)
             let timestamp = MDBListClient.date(paused_at ?? updated_at)
                 ?? updated_at_ts?.text.flatMap(Double.init).flatMap { value in
-                    value.isFinite && value > 0 ? Date(timeIntervalSince1970: value) : nil
+                    value.isFinite && value > 0
+                        ? Date(timeIntervalSince1970: value > 100_000_000_000 ? value / 1000 : value) : nil
                 }
             return PlaybackEntry(
                 contentId: contentId, contentType: isMovie ? .movie : .series,
                 season: isMovie ? nil : resolvedSeason, episode: isMovie ? nil : number,
                 progressPercent: min(100, max(0, progress)),
-                runtimeMinutes: isMovie ? (minutes ?? movie?.runtime?.text.flatMap(Int.init)) : (episode?.runtime ?? minutes),
-                updatedAt: timestamp, playbackId: id?.text.flatMap(Int.init)
+                runtimeMinutes: isMovie ? (minutes ?? movie?.runtime?.text.flatMap(Int.init))
+                    : (episode?.runtime ?? show?.season?.episode?.runtime ?? minutes),
+                updatedAt: timestamp, playbackId: id?.text.flatMap(Int.init),
+                title: isMovie ? (movie?.title ?? movie?.name) : (show?.title ?? show?.name)
             )
         }
     }
@@ -845,7 +858,11 @@ extension MDBListClient {
     /// MDBList returns movie and episode groups, not a flat history array.
     /// A show/season row does not establish which individual episodes have been watched.
     private struct WatchedWirePage: Decodable {
-        struct Media: Decodable { let ids: IdsPayload? }
+        struct Media: Decodable {
+            let ids: IdsPayload?
+            let title: String?
+            let name: String?
+        }
         struct Episode: Decodable {
             let season: FlexibleValue?
             let number: FlexibleValue?
@@ -876,14 +893,16 @@ extension MDBListClient {
             let films = (movies?.rows ?? []).compactMap { row -> WatchedEntry? in
                 guard let id = MDBListClient.contentId(from: row.movie?.ids?.flattened ?? [:]),
                       let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
-                return WatchedEntry(contentId: id, contentType: .movie, season: nil, episode: nil, watchedAt: date)
+                return WatchedEntry(contentId: id, contentType: .movie, season: nil, episode: nil,
+                                    watchedAt: date, title: row.movie?.title ?? row.movie?.name)
             }
             let episodeEntries = (episodes?.rows ?? []).compactMap { row -> WatchedEntry? in
                 guard let e = row.episode, let season = e.season?.text.flatMap(Int.init),
                       let number = e.number?.text.flatMap(Int.init),
                       let id = MDBListClient.contentId(from: (e.show?.ids ?? row.show?.ids)?.flattened ?? [:]),
                       let date = MDBListClient.date(row.last_watched_at ?? row.watched_at) else { return nil }
-                return WatchedEntry(contentId: id, contentType: .series, season: season, episode: number, watchedAt: date)
+                return WatchedEntry(contentId: id, contentType: .series, season: season, episode: number,
+                                    watchedAt: date, title: e.show?.title ?? row.show?.title ?? e.show?.name ?? row.show?.name)
             }
             return films + episodeEntries
         }

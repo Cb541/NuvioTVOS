@@ -150,8 +150,8 @@ final class LayoutSettingsStore: PreferenceStore {
         set { setInt("poster_card_corner_radius_dp", newValue) }
     }
 
-    // Landscape collection folder covers have their own geometry. These local preferences
-    // deliberately do not change portrait/square covers or regular media posters.
+    // Collection folder covers have their own geometry. These local preferences
+    // deliberately do not change portrait covers or regular media posters.
     var collectionLandscapeWidthDp: Int {
         get { int("custom_collection_landscape_width_dp", default: 264) }
         set { setInt("custom_collection_landscape_width_dp", newValue) }
@@ -165,6 +165,21 @@ final class LayoutSettingsStore: PreferenceStore {
     var collectionLandscapeCornerRadiusDp: Int {
         get { int("custom_collection_landscape_radius_dp", default: 12) }
         set { setInt("custom_collection_landscape_radius_dp", newValue) }
+    }
+
+    var collectionSquareWidthDp: Int {
+        get { int("custom_collection_square_width_dp", default: 170) }
+        set { setInt("custom_collection_square_width_dp", newValue) }
+    }
+
+    var collectionSquareHeightDp: Int {
+        get { int("custom_collection_square_height_dp", default: 170) }
+        set { setInt("custom_collection_square_height_dp", newValue) }
+    }
+
+    var collectionSquareCornerRadiusDp: Int {
+        get { int("custom_collection_square_radius_dp", default: 12) }
+        set { setInt("custom_collection_square_radius_dp", newValue) }
     }
 
     var posterLabelsEnabled: Bool {

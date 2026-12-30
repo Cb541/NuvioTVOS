@@ -251,14 +251,25 @@ enum CollectionSourceResolver {
             }
         }
         label = CatalogPresentation.cleanLabel(label)
-        let genre: String?
-        if let catalog { genre = effectiveGenre(source.genre, catalog: catalog) }
-        else { genre = source.genre }
-        if let genre = withoutGenreSentinel(genre), normalized(genre) != normalized(source.type),
-           !normalized(label).hasSuffix("· " + normalized(genre)) {
-            return "\(label) · \(genre)"
+        // The fallback genre is only a wire argument. It was never selected by the
+        // viewer, and displaying it turns a Netflix movie catalog into "Action".
+        let actualType = catalog?.apiType ?? source.type
+        let selected = withoutGenreSentinel(source.genre)
+        let explicitGenre: String? = selected.flatMap { value in
+            if normalized(value) == normalized(actualType) || normalized(value) == normalized(source.type) {
+                return nil
+            }
+            guard let catalog, !catalog.genreOptions.isEmpty else { return value }
+            // Prefer the manifest's capitalization. A stale genre value is not a label.
+            return catalog.genreOptions.first { normalized($0) == normalized(value) }
         }
-        return label
+        let suffix = explicitGenre ?? CatalogPresentation.typeSuffix(for: actualType)
+        guard let suffix else { return label }
+        let lower = normalized(label), end = normalized(suffix)
+        if lower == end || [" ", "· ", "• ", ". ", ": ", "| ", "- "].contains(where: { lower.hasSuffix($0 + end) }) {
+            return label
+        }
+        return "\(label) · \(suffix)"
     }
 
     struct AddonTarget: Sendable {

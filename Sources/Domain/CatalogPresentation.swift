@@ -20,7 +20,7 @@ struct CatalogPresentation: Equatable {
     func title(addon: Addon, descriptor: CatalogDescriptor) -> String {
         let key = Self.titleKey(addonBaseUrl: addon.baseUrl, descriptorKey: descriptor.descriptorKey)
         var name = Self.cleanLabel(customTitles[key]?.nilIfBlank ?? descriptor.name)
-        if showsTypeSuffix, let suffix = typeSuffix(for: descriptor.apiType) {
+        if showsTypeSuffix, let suffix = Self.typeSuffix(for: descriptor.apiType) {
             name += " \(suffix)"
         }
         return name
@@ -49,8 +49,8 @@ struct CatalogPresentation: Equatable {
     ///
     /// Only known display types get a suffix. Custom namespaces remain part of the request,
     /// but are not appended to the viewer-facing catalog title.
-    private func typeSuffix(for apiType: String) -> String? {
-        switch apiType.lowercased() {
+    static func typeSuffix(for apiType: String) -> String? {
+        switch apiType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "movie": return L10n.text("catalog.suffix_movies", fallback: "Movies")
         case "series": return L10n.text("catalog.suffix_series", fallback: "Series")
         case "channel": return L10n.text("catalog.suffix_channels", fallback: "Channels")

@@ -92,6 +92,10 @@ final class LibraryStore {
     private(set) var pendingProgressDeletions: [String] = []
 
     private let progressFile = JSONFileStore<[String: WatchProgress]>(filename: "watch-progress.json")
+    // Profile-scoped, durable and bounded to the one current companion-player launch.
+    private let externalPlaybackFile = JSONFileStore<[ExternalPlaybackSession]>(
+        filename: "external-playback-session.json", durability: .critical
+    )
     // This must not be purged with playback cache: it also tracks external
     // player launches, where Nuvio receives no subsequent WatchProgress.
     private let playedSeasonsFile = JSONFileStore<[String: RecentPlayedSeason]>(
@@ -183,6 +187,49 @@ final class LibraryStore {
         if let preview { previewCache["\(contentType)|\(contentId)"] = preview }
         cancelProgressDeletion(videoId)
         persistProgress()
+    }
+
+    func beginExternalPlayback(_ request: PlaybackRequest) -> ExternalPlaybackSession {
+        let session = ExternalPlaybackSession(
+            id: UUID(), createdAt: Date(), contentId: request.contentId,
+            contentType: request.contentType, videoId: request.videoId,
+            season: request.season, episode: request.episode, imdbId: request.imdbId
+        )
+        if cachedPreview(contentType: request.contentType, contentId: request.contentId) == nil {
+            let preview = request.preview ?? MetaPreview(
+                id: request.contentId, type: ContentType.from(request.contentType),
+                rawType: request.contentType,
+                name: request.sourceRequest?.contentName ?? request.title,
+                poster: request.poster, background: request.backdrop, logo: request.logo,
+                imdbId: request.imdbId
+            )
+            cache(preview)
+        }
+        externalPlaybackFile.save([session])
+        return session
+    }
+
+    func cancelExternalPlayback(_ id: UUID) {
+        guard externalPlaybackFile.load()?.first?.id == id else { return }
+        externalPlaybackFile.save([])
+    }
+
+    func acceptExternalPlayback(_ receipt: ExternalPlaybackReceipt) -> ExternalPlaybackSession? {
+        guard let session = externalPlaybackFile.load()?.first,
+              session.id == receipt.sessionId,
+              Date().timeIntervalSince(session.createdAt) >= 0,
+              Date().timeIntervalSince(session.createdAt) <= 7 * 24 * 60 * 60
+        else { return nil }
+        // Consume before recording, so a repeated delivery cannot create another watch.
+        // A foreground account refresh may already have supplied a remote row; the actual
+        // position just reported by the companion is the newer local playback event.
+        externalPlaybackFile.save([])
+        guard receipt.position > 0 else { return nil }
+        record(contentId: session.contentId, contentType: session.contentType,
+               videoId: session.videoId, season: session.season, episode: session.episode,
+               position: receipt.position, duration: receipt.duration,
+               preview: cachedPreview(contentType: session.contentType, contentId: session.contentId))
+        return session
     }
 
     func clearProgress(videoId: String) {
@@ -437,6 +484,61 @@ final class LibraryStore {
 
     // MARK: Sync adoption
 
+    /// Match MDBList's preferred IMDb/TMDB/TVDB IDs to the local metadata identity.
+    /// Exact installed IDs win. If more than one distinct title claims an alternate ID,
+    /// leave it unresolved rather than associating progress with the wrong title.
+    func mdbListPreviewIndex() -> [String: MetaPreview] {
+        var result = previewCache
+        var ambiguous = Set<String>()
+        for preview in previewCache.values {
+            for (provider, identifier) in preview.trackingIds
+                where ["imdb", "tmdb", "tvdb"].contains(provider) {
+                let remoteID = provider == "imdb" ? identifier : "\(provider):\(identifier)"
+                let key = "\(preview.apiType)|\(remoteID)"
+                guard previewCache[key] == nil, !ambiguous.contains(key) else { continue }
+                if let other = result[key], other.id != preview.id {
+                    result.removeValue(forKey: key)
+                    ambiguous.insert(key)
+                } else {
+                    result[key] = preview
+                }
+            }
+        }
+        return result
+    }
+
+    /// Index episode identities just once for a potentially large watched-history snapshot.
+    func mdbListEpisodeVideoIndex() -> [String: String] {
+        var index: [String: String] = [:]
+        for item in progress.values.sorted(by: { $0.updatedAt < $1.updatedAt }) where item.contentType == "series" {
+            guard let season = item.season, let episode = item.episode else { continue }
+            index[Self.mdbListEpisodeKey(item.contentId, season, episode)] = item.videoId
+        }
+        for (contentId, episodes) in seriesEpisodes {
+            for episode in episodes {
+                index[Self.mdbListEpisodeKey(contentId, episode.season, episode.episode)] = episode.videoId
+            }
+        }
+        return index
+    }
+
+    nonisolated static func mdbListEpisodeKey(_ contentId: String, _ season: Int, _ episode: Int) -> String {
+        "\(contentId)|\(season)|\(episode)"
+    }
+
+    nonisolated static func mappedMDBListProgress(
+        _ entry: WatchProgress, contentId: String, episodeVideoId: String?
+    ) -> WatchProgress {
+        var result = entry
+        result.contentId = contentId
+        if let season = entry.season, let episode = entry.episode, entry.contentType == "series" {
+            result.videoId = episodeVideoId ?? "\(contentId):\(season):\(episode)"
+        } else {
+            result.videoId = contentId
+        }
+        return result
+    }
+
     /// Applies a row that arrived from the account. Distinct from `record`/`toggleLibrary` so a
     /// pulled row cannot be mistaken for a local action and pushed straight back.
     func adoptProgress(_ incoming: WatchProgress) {
@@ -452,14 +554,38 @@ final class LibraryStore {
     @discardableResult
     func adoptProgressBatch(_ incoming: [WatchProgress]) -> Int {
         var count = 0
-        for entry in incoming {
-            guard !pendingProgressDeletions.contains(entry.videoId) else { continue }
-            if let current = progress[entry.videoId], current.updatedAt >= entry.updatedAt { continue }
+        let deletions = Set(pendingProgressDeletions)
+        // Resolve dated activity first so an undated paused record cannot override a
+        // real completion of the same episode in the snapshot.
+        for incomingEntry in incoming.sorted(by: { $0.updatedAt > $1.updatedAt }) {
+            var entry = incomingEntry
+            guard !deletions.contains(entry.videoId) else { continue }
+            if entry.updatedAt == .distantPast {
+                // An undated remote row should seed a missing resume point once, not
+                // become a new viewing event and overwrite local progress every refresh.
+                guard progress[entry.videoId] == nil else { continue }
+                entry.updatedAt = Date()
+            }
+            if let current = progress[entry.videoId] {
+                guard current.updatedAt < entry.updatedAt else { continue }
+                entry = Self.preservingKnownDuration(entry, previous: current)
+            }
             progress[entry.videoId] = entry
             count += 1
         }
         if count > 0 { persistProgress() }
         return count
+    }
+
+    nonisolated static func preservingKnownDuration(_ incoming: WatchProgress, previous: WatchProgress) -> WatchProgress {
+        guard incoming.percentageOnly == true,
+              previous.percentageOnly != true,
+              previous.durationSeconds.isFinite, previous.durationSeconds > 0 else { return incoming }
+        var result = incoming
+        result.positionSeconds = incoming.fraction * previous.durationSeconds
+        result.durationSeconds = previous.durationSeconds
+        result.percentageOnly = false
+        return result
     }
 
     func adoptSavedItem(_ item: SavedLibraryItem) {

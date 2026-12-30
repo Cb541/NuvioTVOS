@@ -898,9 +898,8 @@ struct StreamsView: View {
         guard case .success(let url) = result else { return }
 
         let playback = makePlaybackRequest(stream: stream, url: url)
-        // A successful stream selection is the last reliable playback
-        // event when handing off to the standalone native Apple TV player:
-        // Nuvio cannot observe that external player's watch progress.
+        // Preserve the latest season even when the selected external player
+        // does not support Nuvio's companion progress callback.
         library.rememberPlayedSeason(
             contentId: request.contentId,
             contentType: request.contentType,
@@ -916,13 +915,9 @@ struct StreamsView: View {
         case .externalPlayer:
             let preferred = ExternalPlayer(rawValue: settings.player.preferredExternalPlayer)
             if let preferred, installed.contains(preferred) {
-                ExternalPlayerLauncher.open(
-                    preferred, stream: url, title: request.title,
-                    subtitleURL: forwardedSubtitleURL,
-                    contentId: request.contentId,
-                    videoId: request.videoId,
-                    artworkURL: request.poster ?? request.backdrop,
-                    resumeSeconds: externalResumeSeconds
+                ExternalPlayerLauncher.openPlayback(
+                    preferred, playback: playback, subtitleURL: forwardedSubtitleURL,
+                    library: library, watchedThreshold: settings.watchedThreshold
                 )
             } else if !installed.isEmpty {
                 // Set to external but no usable choice recorded — ask rather than guess.
@@ -939,15 +934,6 @@ struct StreamsView: View {
                 handOff = HandOffRequest(playback: playback)
             }
         }
-    }
-
-    private var externalResumeSeconds: Double? {
-        guard let progress = library.progress(forVideoId: request.videoId) else { return nil }
-        // Remote MDBList progress without a runtime is a percentage, not an exact timestamp.
-        if settings.effectiveWatchProgressSource == .mdblist && progress.durationSeconds == 100 {
-            return nil
-        }
-        return progress.positionSeconds
     }
 
     /// The addon subtitle track to hand to an external player, when the viewer asked for that.
@@ -1413,15 +1399,10 @@ struct ExternalPlayerPicker: View {
                             subtitle: player.summary,
                             systemImage: "arrow.up.forward.app",
                             action: {
-                                ExternalPlayerLauncher.open(
-                                    player,
-                                    stream: playback.streamURL,
-                                    title: playback.title,
+                                ExternalPlayerLauncher.openPlayback(
+                                    player, playback: playback,
                                     subtitleURL: forwardsSubtitles ? playback.subtitles.first?.url : nil,
-                                    contentId: playback.contentId,
-                                    videoId: playback.videoId,
-                                    artworkURL: playback.poster ?? playback.backdrop,
-                                    resumeSeconds: library.progress(forVideoId: playback.videoId)?.positionSeconds
+                                    library: library, watchedThreshold: settings.watchedThreshold
                                 )
                                 dismiss()
                             }

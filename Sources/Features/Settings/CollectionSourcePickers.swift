@@ -72,8 +72,8 @@ struct AddonCatalogPickerView: View {
         if catalog.genreOptions.isEmpty && !catalog.requiresGenre {
             add(entry: (addon, catalog), genre: nil)
         } else if catalog.genreOptions.isEmpty,
-                  let genre = CollectionSourceResolver.effectiveGenre(nil, catalog: catalog) {
-            add(entry: (addon, catalog), genre: genre)
+                  CollectionSourceResolver.effectiveGenre(nil, catalog: catalog) != nil {
+            add(entry: (addon, catalog), genre: nil)
         } else {
             chosen = (addon, catalog)
         }

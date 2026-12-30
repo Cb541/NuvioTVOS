@@ -120,7 +120,36 @@ final class CollectionSourceResolverTests: XCTestCase {
         XCTAssertEqual(metrics.collectionCornerRadius(for: .landscape), coverRadius)
         XCTAssertEqual(metrics.collectionSize(for: .poster), metrics.size(for: .poster))
         XCTAssertEqual(metrics.collectionCornerRadius(for: .poster), metrics.cornerRadius)
-        XCTAssertEqual(metrics.collectionSize(for: .square), metrics.size(for: .square))
+        XCTAssertNotEqual(metrics.collectionSize(for: .square), metrics.size(for: .square))
+        let square = metrics.collectionSize(for: .square)
+        let squareRadius = metrics.collectionCornerRadius(for: .square)
+        metrics.collectionLandscapeWidth *= 2
+        metrics.collectionLandscapeHeight *= 2
+        metrics.collectionLandscapeCornerRadius *= 2
+        XCTAssertEqual(metrics.collectionSize(for: .square), square)
+        XCTAssertEqual(metrics.collectionCornerRadius(for: .square), squareRadius)
+        let landscape = metrics.collectionSize(for: .landscape)
+        metrics.collectionSquareWidth *= 2
+        metrics.collectionSquareHeight *= 2
+        metrics.collectionSquareCornerRadius *= 2
+        XCTAssertEqual(metrics.collectionSize(for: .landscape), landscape)
+    }
+
+    func testCatalogLabelUsesMediaTypeNotFallbackGenre() {
+        var descriptor = catalog(type: "movie", required: true)
+        descriptor.name = "New on Netflix"
+        descriptor.extra = [CatalogExtra(name: "genre", isRequired: true, options: ["Action", "Drama"])]
+        var source = AddonCollectionSource(addonId: "example.addon", type: "movie", catalogId: "shared", genre: "None")
+        XCTAssertEqual(CollectionSourceResolver.effectiveGenre(source.genre, catalog: descriptor), "Action")
+        XCTAssertEqual(CollectionSourceResolver.displayTitle(source, catalog: descriptor), "New on Netflix · Movies")
+        source.genre = "drama"
+        XCTAssertEqual(CollectionSourceResolver.displayTitle(source, catalog: descriptor), "New on Netflix · Drama")
+        source.genre = nil
+        descriptor.type = .series
+        descriptor.rawType = "series"
+        XCTAssertEqual(CollectionSourceResolver.displayTitle(source, catalog: descriptor), "New on Netflix · Series")
+        descriptor.name = "New on Netflix · Series"
+        XCTAssertEqual(CollectionSourceResolver.displayTitle(source, catalog: descriptor), "New on Netflix · Series")
     }
 
     func testCatalogIDCannotChangeURLPathOrQuery() {

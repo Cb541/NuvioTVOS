@@ -142,6 +142,17 @@ struct RootView: View {
             addons.followsAddonOrder = follows
         }
         .onOpenURL { url in
+            if url.scheme?.lowercased() == "nuvio", url.host?.lowercased() == "external-playback" {
+                guard let receipt = ExternalPlaybackReceipt.parse(url),
+                      let session = library.acceptExternalPlayback(receipt) else { return }
+                syncAccount()
+                Task {
+                    await remoteProgress.reportExternalPlayback(
+                        session, receipt: receipt, settings: settings
+                    )
+                }
+                return
+            }
             guard let deepLink = DeepLink.parse(url) else { return }
             router.open(deepLink)
         }

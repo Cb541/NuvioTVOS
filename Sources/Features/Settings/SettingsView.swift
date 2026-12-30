@@ -682,7 +682,7 @@ struct LayoutSettingsContent: View {
 
             SettingsCard(
                 title: "Landscape collection covers",
-                footnote: "Controls landscape folder covers on Home and in Library → Collections. Regular posters, portrait covers and square covers are unchanged."
+                footnote: "Controls landscape folder covers on Home and in Library → Collections. Regular posters and other collection cover shapes are unaffected."
             ) {
                 SettingsStepperRow(title: L10n.text("settings.section.width", fallback: "Width"), value: $layout.collectionLandscapeWidthDp, range: 180...440, step: 2, format: { "\($0) dp" })
                 SettingsStepperRow(title: L10n.text("settings.section.height", fallback: "Height"), value: $layout.collectionLandscapeHeightDp, range: 90...250, step: 2, format: { "\($0) dp" })
@@ -691,6 +691,20 @@ struct LayoutSettingsContent: View {
                     layout.collectionLandscapeWidthDp = 264
                     layout.collectionLandscapeHeightDp = 148
                     layout.collectionLandscapeCornerRadiusDp = 12
+                }
+            }
+
+            SettingsCard(
+                title: "Square collection covers",
+                footnote: "Adjust square folder covers independently of regular posters and landscape collection covers."
+            ) {
+                SettingsStepperRow(title: L10n.text("settings.section.width", fallback: "Width"), value: $layout.collectionSquareWidthDp, range: 90...330, step: 2, format: { "\($0) dp" })
+                SettingsStepperRow(title: L10n.text("settings.section.height", fallback: "Height"), value: $layout.collectionSquareHeightDp, range: 90...330, step: 2, format: { "\($0) dp" })
+                SettingsStepperRow(title: L10n.text("settings.layout.corner_radius", fallback: "Corner radius"), value: $layout.collectionSquareCornerRadiusDp, range: 0...28, format: { "\($0) dp" })
+                SettingsRow(title: "Reset square collection cover size", systemImage: "arrow.counterclockwise", trailing: { EmptyView() }) {
+                    layout.collectionSquareWidthDp = 170
+                    layout.collectionSquareHeightDp = 170
+                    layout.collectionSquareCornerRadiusDp = 12
                 }
             }
 

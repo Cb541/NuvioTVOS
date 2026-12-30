@@ -75,7 +75,8 @@ enum ExternalPlayer: String, CaseIterable, Identifiable, Codable, Sendable {
     /// subtitles — the external player only sees the video URL and has no idea a track was chosen.
     func playbackURL(for stream: String, title: String?, subtitleURL: String? = nil,
                      contentId: String? = nil, videoId: String? = nil,
-                     artworkURL: String? = nil, resumeSeconds: Double? = nil) -> URL? {
+                     artworkURL: String? = nil, resumeSeconds: Double? = nil,
+                     resumePercent: Double? = nil, callbackURL: URL? = nil) -> URL? {
         guard let encoded = stream.addingPercentEncoding(
             withAllowedCharacters: .externalPlayerArgument
         ) else { return nil }
@@ -128,6 +129,14 @@ enum ExternalPlayer: String, CaseIterable, Identifiable, Codable, Sendable {
             if let resumeSeconds, resumeSeconds.isFinite, resumeSeconds > 0 {
                 items.append(URLQueryItem(name: "resume", value: String(resumeSeconds)))
             }
+            // The custom player can append position/duration to this callback on exit.
+            // Older builds ignore these additional arguments and continue to play normally.
+            if let resumePercent, resumePercent.isFinite, resumePercent > 0, resumePercent < 100 {
+                items.append(URLQueryItem(name: "resumePercent", value: String(resumePercent)))
+            }
+            if let callbackURL {
+                items.append(URLQueryItem(name: "callback", value: callbackURL.absoluteString))
+            }
             link.queryItems = items
             return link.url
         case .outplayer:
@@ -166,6 +175,28 @@ enum ExternalPlayerLauncher {
         return UIApplication.shared.canOpenURL(probe)
     }
 
+    /// The single path for both automatic external selection and the Play With dialog.
+    @discardableResult
+    static func openPlayback(
+        _ player: ExternalPlayer, playback: PlaybackRequest,
+        subtitleURL: String?, library: LibraryStore, watchedThreshold: Double
+    ) -> Bool {
+        let progress = library.progress(forVideoId: playback.videoId)
+        let resumable = progress.flatMap { $0.isInProgress(threshold: watchedThreshold) ? $0 : nil }
+        // An account may supply only a fraction. Sending synthetic seconds would seek
+        // to the wrong place; the companion player will convert the fraction once duration is known.
+        let seconds: Double? = resumable.flatMap { $0.percentageOnly == true ? nil : $0.positionSeconds }
+        let percent: Double? = resumable.flatMap { $0.percentageOnly == true ? $0.fraction * 100 : nil }
+        let session = player == .nuvioNative ? library.beginExternalPlayback(playback) : nil
+        let opened = open(player, stream: playback.streamURL, title: playback.title,
+                          subtitleURL: subtitleURL, contentId: playback.contentId,
+                          videoId: playback.videoId, artworkURL: playback.poster ?? playback.backdrop,
+                          resumeSeconds: seconds, resumePercent: percent,
+                          callbackURL: session?.callbackURL)
+        if !opened, let session { library.cancelExternalPlayback(session.id) }
+        return opened
+    }
+
     @discardableResult
     static func open(
         _ player: ExternalPlayer,
@@ -175,14 +206,18 @@ enum ExternalPlayerLauncher {
         contentId: String? = nil,
         videoId: String? = nil,
         artworkURL: String? = nil,
-        resumeSeconds: Double? = nil
+        resumeSeconds: Double? = nil,
+        resumePercent: Double? = nil,
+        callbackURL: URL? = nil
     ) -> Bool {
         guard let url = player.playbackURL(for: stream, title: title,
                                           subtitleURL: subtitleURL,
                                           contentId: contentId,
                                           videoId: videoId,
                                           artworkURL: artworkURL,
-                                          resumeSeconds: resumeSeconds) else {
+                                          resumeSeconds: resumeSeconds,
+                                          resumePercent: resumePercent,
+                                          callbackURL: callbackURL) else {
             return false
         }
 
@@ -192,5 +227,53 @@ enum ExternalPlayerLauncher {
 
         UIApplication.shared.open(url)
         return true
+    }
+}
+
+
+// MARK: - Companion progress handoff
+
+struct ExternalPlaybackSession: Codable {
+    let id: UUID
+    let createdAt: Date
+    let contentId: String
+    let contentType: String
+    let videoId: String
+    let season: Int?
+    let episode: Int?
+    let imdbId: String?
+
+    var callbackURL: URL? {
+        var components = URLComponents()
+        components.scheme = "nuvio"
+        components.host = "external-playback"
+        components.queryItems = [URLQueryItem(name: "session", value: id.uuidString)]
+        return components.url
+    }
+}
+
+/// The companion app sends seconds for the position and media duration when leaving playback.
+/// It cannot set a title ID, timestamp, watched flag or account token.
+struct ExternalPlaybackReceipt: Equatable {
+    let sessionId: UUID
+    let position: Double
+    let duration: Double
+
+    static func parse(_ url: URL) -> ExternalPlaybackReceipt? {
+        guard url.scheme?.lowercased() == "nuvio",
+              url.host?.lowercased() == "external-playback",
+              url.path.isEmpty || url.path == "/",
+              let query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        func value(_ name: String) -> String? {
+            let entries = query.filter { $0.name == name }
+            return entries.count == 1 ? entries[0].value : nil
+        }
+        guard let sessionId = value("session").flatMap(UUID.init(uuidString:)),
+              let position = value("position").flatMap(Double.init),
+              let duration = value("duration").flatMap(Double.init),
+              position.isFinite, duration.isFinite, position >= 0,
+              duration > 0, duration <= 7 * 24 * 60 * 60,
+              position <= duration + 2 else { return nil }
+        return ExternalPlaybackReceipt(sessionId: sessionId, position: min(position, duration), duration: duration)
     }
 }

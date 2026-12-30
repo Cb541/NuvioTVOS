@@ -21,6 +21,9 @@ struct PosterMetrics: Equatable {
     var collectionLandscapeWidth: CGFloat = dp(264)
     var collectionLandscapeHeight: CGFloat = dp(148)
     var collectionLandscapeCornerRadius: CGFloat = dp(12)
+    var collectionSquareWidth: CGFloat = dp(170)
+    var collectionSquareHeight: CGFloat = dp(170)
+    var collectionSquareCornerRadius: CGFloat = dp(12)
 
     static let `default` = PosterMetrics(
         width: NuvioTheme.components.posterCard.width,
@@ -47,16 +50,22 @@ struct PosterMetrics: Equatable {
         }
     }
 
-    /// Collection covers are the only landscape cards with independently configured geometry.
-    /// Portrait and square collection covers retain exactly their previous sizing.
+    /// Landscape and square collection covers are independent of ordinary media posters.
+    /// Portrait collection covers retain their previous sizing.
     func collectionSize(for shape: PosterShape) -> CGSize {
-        shape == .landscape
-            ? CGSize(width: collectionLandscapeWidth, height: collectionLandscapeHeight)
-            : size(for: shape)
+        switch shape {
+        case .landscape: return CGSize(width: collectionLandscapeWidth, height: collectionLandscapeHeight)
+        case .square: return CGSize(width: collectionSquareWidth, height: collectionSquareHeight)
+        case .poster: return size(for: shape)
+        }
     }
 
     func collectionCornerRadius(for shape: PosterShape) -> CGFloat {
-        shape == .landscape ? collectionLandscapeCornerRadius : cornerRadius
+        switch shape {
+        case .landscape: return collectionLandscapeCornerRadius
+        case .square: return collectionSquareCornerRadius
+        case .poster: return cornerRadius
+        }
     }
 
     /// The shape a rail item is actually drawn with, after the "landscape posters" override.
