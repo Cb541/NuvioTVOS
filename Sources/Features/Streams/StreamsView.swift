@@ -29,6 +29,8 @@ final class StreamsViewModel {
     private(set) var skippedForIdPrefix: [String] = []
     /// External subtitle tracks, fetched alongside the streams and handed to the player.
     private(set) var subtitles: [Subtitle] = []
+    private(set) var serverPlayback: ServerPlaybackSession?
+    var playbackSubtitles: [Subtitle] { serverPlayback?.subtitles ?? subtitles }
     /// Debrid links resolved ahead of the viewer choosing, keyed by `Stream.stableKey`.
     private(set) var preparedURLs: [String: String] = [:]
 
@@ -140,7 +142,8 @@ final class StreamsViewModel {
         request: StreamRequest,
         addonStore: AddonStore,
         settings: AppSettings,
-        retainingResults: Bool = false
+        retainingResults: Bool = false,
+        mediaServers: MediaServerStore? = nil
     ) async {
         isLoading = true
         if !retainingResults {
@@ -156,6 +159,14 @@ final class StreamsViewModel {
         filteredOutCount = 0
         queriedAddonCount = 0
         defer { isLoading = false }
+        serverPlayback = nil
+        if ServerItemRef.isServerId(request.videoId) {
+            subtitles = []
+            groups = await serverGroups(request: request, mediaServers: mediaServers)
+            attributes = Dictionary(groups.flatMap(\.streams).map { ($0.stableKey, StreamAttributeParser.parse($0)) }, uniquingKeysWith: { first, _ in first })
+            return
+        }
+        async let personalSources = serverGroups(request: request, mediaServers: mediaServers)
 
         // Subtitles come from a different resource and different addons, so they load in
         // parallel with the streams rather than delaying the list.
@@ -178,7 +189,11 @@ final class StreamsViewModel {
             }
         }
         queriedAddonCount = providers.count
-        guard !providers.isEmpty || !pluginScrapers.isEmpty else { return }
+        guard !providers.isEmpty || !pluginScrapers.isEmpty else {
+            groups = await personalSources
+            attributes = Dictionary(groups.flatMap(\.streams).map { ($0.stableKey, StreamAttributeParser.parse($0)) }, uniquingKeysWith: { first, _ in first })
+            return
+        }
 
         var collected: [(Addon, [Stream])] = []
         await withTaskGroup(of: (Addon, [Stream]?).self) { group in
@@ -264,7 +279,23 @@ final class StreamsViewModel {
             $0.addonName.localizedCaseInsensitiveCompare($1.addonName) == .orderedAscending
         } + pluginGroups.filter { !$0.streams.isEmpty }
 
+        let serverResults = await personalSources
+        for stream in serverResults.flatMap(\.streams) {
+            attributes[stream.stableKey] = StreamAttributeParser.parse(stream)
+        }
+        groups += serverResults
         await refreshCacheStates(settings: settings)
+    }
+
+    private func serverGroups(request: StreamRequest, mediaServers: MediaServerStore?) async -> [AddonStreams] {
+        guard let mediaServers, mediaServers.hasEnabledServer else { return [] }
+        let streams = await mediaServers.streams(type: request.contentType, videoId: request.videoId,
+            contentId: request.contentId, title: request.contentName ?? request.title,
+            year: request.year.flatMap { Int($0.prefix(4)) }, imdbId: request.imdbId,
+            season: request.season, episode: request.episode)
+        return Dictionary(grouping: streams, by: \.addonName).map {
+            AddonStreams(addonName: $0.key, addonLogo: nil, streams: $0.value)
+        }.sorted { $0.addonName.localizedCaseInsensitiveCompare($1.addonName) == .orderedAscending }
     }
 
     // MARK: Plugins
@@ -418,7 +449,23 @@ final class StreamsViewModel {
     }
 
     /// Returns a directly playable URL, resolving through debrid when the source is a torrent.
-    func playableURL(for stream: Stream, settings: AppSettings) async -> Result<String, Error> {
+    func playableURL(for stream: Stream, settings: AppSettings, mediaServers: MediaServerStore? = nil) async -> Result<String, Error> {
+        serverPlayback = nil
+        if let target = stream.serverTarget {
+            resolvingKey = stream.stableKey
+            resolveError = nil
+            defer { resolvingKey = nil }
+            do {
+                guard let mediaServers else { throw ServerException(.notFound) }
+                let playback = try await mediaServers.preparePlayback(target: target)
+                serverPlayback = playback
+                return .success(playback.url)
+            } catch {
+                // Server errors sometimes include request URLs: do not display a credential.
+                resolveError = "Could not prepare this media server source."
+                return .failure(error)
+            }
+        }
         if let direct = stream.streamURL() {
             return .success(direct)
         }
@@ -455,6 +502,7 @@ final class StreamsViewModel {
 struct StreamsView: View {
     @Environment(\.nuvioColors) private var colors
     @Environment(AddonStore.self) private var addons
+    @Environment(MediaServerStore.self) private var mediaServers
     @Environment(LibraryStore.self) private var library
     @Environment(PluginStore.self) private var plugins
     @Environment(AppSettings.self) private var settings
@@ -510,7 +558,7 @@ struct StreamsView: View {
                     uniquingKeysWith: { first, _ in first }
                 )
             }
-            await model.load(request: request, addonStore: addons, settings: settings)
+            await model.load(request: request, addonStore: addons, settings: settings, mediaServers: mediaServers)
             await autoPlayIfConfigured()
             // Auto-play gets first refusal; whatever it did not take is prepared behind the
             // list, so the source the viewer picks by hand is likely to start immediately too.
@@ -811,7 +859,7 @@ struct StreamsView: View {
     private func reload() async {
         let previousAddon = selectedAddon
         await model.load(
-            request: request, addonStore: addons, settings: settings, retainingResults: true
+            request: request, addonStore: addons, settings: settings, retainingResults: true, mediaServers: mediaServers
         )
         // The chosen addon tab survives the refresh, unless that addon returned nothing this
         // time — a tab with no results behind it would show an empty list and look like a
@@ -837,7 +885,7 @@ struct StreamsView: View {
     }
 
     private func play(_ stream: Stream) async {
-        let result = await model.playableURL(for: stream, settings: settings)
+        let result = await model.playableURL(for: stream, settings: settings, mediaServers: mediaServers)
         guard case .success(let url) = result else { return }
 
         let playback = makePlaybackRequest(stream: stream, url: url)
@@ -892,7 +940,7 @@ struct StreamsView: View {
     private var forwardedSubtitleURL: String? {
         guard settings.player.externalPlayerForwardSubtitles else { return nil }
         let ordered = SubtitleSelector.order(
-            model.subtitles,
+            model.playbackSubtitles,
             preferred: settings.player.subtitlePreferredLanguage,
             secondary: settings.player.subtitleSecondaryLanguage,
             onlyPreferred: false
@@ -909,7 +957,7 @@ struct StreamsView: View {
                 .compactMap { $0 }.joined(separator: " · ").nilIfBlank,
             streamName: stream.displayName,
             filename: stream.behaviorHints?.filename,
-            headers: stream.behaviorHints?.proxyHeaders?.request ?? [:],
+            headers: model.serverPlayback?.headers ?? stream.behaviorHints?.proxyHeaders?.request ?? [:],
             contentId: request.contentId,
             contentType: request.contentType,
             videoId: request.videoId,
@@ -922,7 +970,7 @@ struct StreamsView: View {
             preview: preview,
             nextUp: nextUpRequest,
             imdbId: request.imdbId,
-            subtitles: model.subtitles,
+            subtitles: model.playbackSubtitles,
             sourceRequest: request,
             sourceAddonName: stream.addonName,
             sourceAddonLogo: stream.addonLogo,
@@ -1026,7 +1074,7 @@ private struct StreamRow: View {
 
     /// A torrent is actionable when debrid can resolve it, or when it already has an HTTP URL.
     private var isPlayable: Bool {
-        if stream.streamURL() != nil { return true }
+        if stream.serverTarget != nil || stream.streamURL() != nil { return true }
         return settings.debrid.canResolvePlayableLinks && stream.effectiveInfoHash != nil
     }
 

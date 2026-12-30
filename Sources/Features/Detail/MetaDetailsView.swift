@@ -5,6 +5,7 @@ import SwiftUI
 struct MetaDetailsView: View {
     @Environment(\.nuvioColors) private var colors
     @Environment(AddonStore.self) private var addons
+    @Environment(MediaServerStore.self) private var mediaServers
     @Environment(LibraryStore.self) private var library
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -43,7 +44,7 @@ struct MetaDetailsView: View {
                     ErrorStateView(message: model.error ?? L10n.text("detail.unknown_error", fallback: "Unknown error")) {
                         Task {
                             await model.load(request: request, addonStore: addons,
-                                             settings: settings, library: library)
+                                             settings: settings, library: library, mediaServers: mediaServers)
                         }
                     }
                 }
@@ -55,7 +56,7 @@ struct MetaDetailsView: View {
         .task {
             shuffle.beginVisit(contentId: request.id)
             await model.load(request: request, addonStore: addons,
-                             settings: settings, library: library)
+                             settings: settings, library: library, mediaServers: mediaServers)
         }
         .onChange(of: model.meta?.id, initial: true) { _, _ in
             seedSeason()
@@ -359,7 +360,7 @@ struct MetaDetailsView: View {
 
     private func canPlay(_ meta: Meta) -> Bool {
         let target = playTarget(meta)
-        return availability.canStream(
+        return mediaServers.canServe(videoId: target?.id ?? meta.id) || availability.canStream(
             type: meta.apiType,
             videoId: target?.id ?? meta.id,
             video: target
@@ -555,7 +556,7 @@ struct MetaDetailsView: View {
     private func playEpisode(_ video: Video) {
         guard let meta = model.meta else { return }
         // Keep the episode rail focusable even when unavailable; only suppress its action.
-        guard availability.canStream(
+        guard mediaServers.canServe(videoId: video.id) || availability.canStream(
             type: meta.apiType,
             videoId: video.id,
             video: video

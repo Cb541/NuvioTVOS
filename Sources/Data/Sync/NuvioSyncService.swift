@@ -133,7 +133,7 @@ final class NuvioSyncService {
         // and they would be re-adopted before the delete was ever sent.
         let pendingDeletions = library.pendingLibraryDeletions
         if !pendingDeletions.isEmpty {
-            try await pushLibraryDeletions(keys: pendingDeletions, profileId: profileId)
+            try await pushLibraryDeletions(keys: pendingDeletions.filter { !$0.contains("|srv1:") }, profileId: profileId)
             library.clearPendingLibraryDeletions(pendingDeletions)
         }
 
@@ -159,7 +159,7 @@ final class NuvioSyncService {
             library.adoptSavedItem(item.asSavedItem())
         }
         // Anything this device has and the server does not, is pushed up.
-        let missingRemotely = library.library.filter { remoteByKey[$0.preview.rowKey] == nil }
+        let missingRemotely = library.library.filter { !ServerItemRef.isServerId($0.preview.id) && remoteByKey[$0.preview.rowKey] == nil }
         if !missingRemotely.isEmpty {
             try await pushLibrary(items: missingRemotely, profileId: profileId)
         }
@@ -220,7 +220,7 @@ final class NuvioSyncService {
         // this existed the next sync quietly reversed both.
         let pendingDeletions = library.pendingProgressDeletions
         if !pendingDeletions.isEmpty {
-            try await pushWatchProgressDeletions(keys: pendingDeletions, profileId: profileId)
+            try await pushWatchProgressDeletions(keys: pendingDeletions.filter { !$0.contains("srv1:") }, profileId: profileId)
             library.clearPendingProgressDeletions(pendingDeletions)
         }
 
@@ -253,6 +253,7 @@ final class NuvioSyncService {
             toPush.append(progress)
         }
 
+        toPush.removeAll { ServerItemRef.isServerId($0.contentId) || ServerItemRef.isServerId($0.videoId) }
         guard !toPush.isEmpty else { return }
         for chunk in toPush.chunked(into: 200) {
             let payload = chunk.map { progress -> AnyJSONValue in

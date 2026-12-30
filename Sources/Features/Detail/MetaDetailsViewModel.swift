@@ -82,11 +82,29 @@ final class MetaDetailsViewModel {
         request: DetailRequest,
         addonStore: AddonStore,
         settings: AppSettings,
-        library: LibraryStore? = nil
+        library: LibraryStore? = nil,
+        mediaServers: MediaServerStore? = nil
     ) async {
         isLoading = true
         error = nil
         defer { isLoading = false }
+
+        if ServerItemRef.isServerId(request.itemId) {
+            do {
+                guard let mediaServers else { throw ServerException(.notFound) }
+                let resolved = try await mediaServers.details(for: request.itemId).meta
+                let remembered = library?.lastPlayedSeason(contentId: resolved.id, contentType: resolved.apiType)
+                let wanted = meta?.id == resolved.id ? selectedSeason : remembered
+                selectedSeason = wanted.flatMap { resolved.seasons.contains($0) ? $0 : nil } ?? resolved.seasons.first ?? 1
+                seasonPosters = resolved.seasonPosters ?? [:]
+                meta = resolved
+                await loadOMDbTitle(meta: resolved, settings: settings)
+                await enrichOMDbEpisodes(season: selectedSeason, settings: settings)
+            } catch {
+                self.error = "Could not load details from this media server."
+            }
+            return
+        }
 
         // Rows sourced from TMDB (recommendations, cast credits, network browse) carry a
         // `tmdb:<id>` id, which no Stremio addon can answer. Trade it for the IMDb id first.

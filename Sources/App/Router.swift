@@ -210,6 +210,7 @@ enum Route: Hashable {
     case detail(DetailRequest)
     case streams(StreamRequest)
     case catalogSeeAll(CatalogRequest)
+    case serverLibrary(ServerLibraryRequest)
     case castMember(CastRequest)
     case tmdbBrowse(TMDBBrowseRequest)
     case collectionFolder(CollectionFolderRequest)

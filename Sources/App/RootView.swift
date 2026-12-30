@@ -166,6 +166,8 @@ struct RootView: View {
             StreamsView(request: request)
         case .catalogSeeAll(let request):
             CatalogSeeAllView(request: request)
+        case .serverLibrary(let request):
+            ServerLibraryView(request: request)
         case .castMember(let request):
             CastDetailView(request: request)
         case .tmdbBrowse(let request):

@@ -3,6 +3,7 @@ import SwiftUI
 struct HomeView: View {
     @Environment(\.nuvioColors) private var colors
     @Environment(AddonStore.self) private var addons
+    @Environment(MediaServerStore.self) private var mediaServers
     @Environment(LibraryStore.self) private var library
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
@@ -12,14 +13,14 @@ struct HomeView: View {
 
     /// True while the only thing on screen is the spinner, which offers nothing to focus.
     private var isShowingSpinner: Bool {
-        (model.isInitialLoading || addons.isRefreshing) && model.rows.allSatisfy(\.items.isEmpty)
+        (model.isInitialLoading || addons.isRefreshing || mediaServers.isRefreshingShelves) && model.rows.allSatisfy(\.items.isEmpty) && mediaServers.homeShelves.isEmpty
     }
 
     var body: some View {
         Group {
             if isShowingSpinner {
                 NuvioLoadingView(message: L10n.text("home.loading", fallback: "Loading catalogs…"))
-            } else if let error = model.loadError, model.rows.isEmpty {
+            } else if let error = model.loadError, model.rows.isEmpty, !mediaServers.hasEnabledServer {
                 EmptyStateView(
                     systemImage: "puzzlepiece.extension",
                     title: L10n.text("home.empty", fallback: "Nothing to show yet"),
@@ -33,6 +34,7 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(colors.background)
+        .task(id: mediaServers.revision) { await mediaServers.refreshHomeShelves() }
         .task(id: addons.catalogSignature) {
             await model.load(addonStore: addons, presentation: settings.catalogPresentation)
         }
@@ -108,6 +110,7 @@ struct HomeRailList: View {
     @Environment(LibraryStore.self) private var library
     @Environment(CollectionStore.self) private var collections
     @Environment(AddonStore.self) private var addons
+    @Environment(MediaServerStore.self) private var mediaServers
     @Environment(AppSettings.self) private var settings
     @Environment(Router.self) private var router
 
@@ -129,6 +132,7 @@ struct HomeRailList: View {
 
         ids.append(contentsOf: pinnedCollections.map(\.homeRowKey))
         ids.append(contentsOf: displayRows.map(\.id))
+        ids.append(contentsOf: mediaServers.homeShelves.map(\.id))
 
         return ids
     }
@@ -182,6 +186,7 @@ struct HomeRailList: View {
                 case .collection(let collection): return collection.folders.first?.id
                 }
             }.first
+            ?? mediaServers.homeShelves.first?.items.first?.rowKey
     }
 
     /// Pinned collections lead the screen, ahead of every catalogue; the rest follow them.
@@ -299,6 +304,22 @@ struct HomeRailList: View {
                     .offset(y: focusedCollectionRowID == collection.homeRowKey ? 35 : 0)
 
                 }
+            }
+            ForEach(mediaServers.homeShelves) { shelf in
+                CatalogRowView(
+                    title: shelf.title, subtitle: shelf.subtitle, items: shelf.items,
+                    backdropExpandEnabled: allowsBackdropExpand,
+                    onFocusItem: { clearHiddenHomeRows(); model.focusedItem = $0 },
+                    onSelect: { router.openDetail($0) },
+                    onSeeAll: {
+                        if let connection = mediaServers.enabledConnections.first(where: { shelf.id.hasPrefix($0.id + ":") }),
+                           let library = connection.selectedLibraries.first(where: { shelf.id == connection.id + ":" + $0.id }) {
+                            router.push(.serverLibrary(ServerLibraryRequest(connectionId: connection.id, libraryId: library.id, title: library.name)))
+                        }
+                    },
+                    cardFocus: $focusedCardKey,
+                    hideVisuals: hiddenHomeRowIDs.contains(shelf.id)
+                )
             }
         }
         // The catalog rails. The two above override this for their own screens; an environment

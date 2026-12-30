@@ -588,6 +588,7 @@ struct Stream: Codable, Hashable, Identifiable, Sendable {
     var badges: [StreamBadge] = []
     /// Disambiguates genuine duplicates coming from the same addon.
     var occurrence: Int = 0
+    var serverTarget: ServerPlaybackTarget? = nil
 
     var id: String { stableKey }
 
@@ -635,7 +636,7 @@ struct Stream: Codable, Hashable, Identifiable, Sendable {
             name ?? "", title ?? "", description ?? "", quality ?? "",
             (sources ?? []).joined(separator: "|"),
             String(occurrence)
-        ].joined(separator: "\u{0}")
+        ].joined(separator: "\u{0}") + (serverTarget.map { "\u{0}" + $0.key } ?? "")
     }
 }
 
