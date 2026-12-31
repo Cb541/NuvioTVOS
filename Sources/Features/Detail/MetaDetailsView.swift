@@ -22,6 +22,12 @@ struct MetaDetailsView: View {
 
     @State private var model = MetaDetailsViewModel()
     @State private var logoFailed = false
+    @State private var hasFELEdition = false
+
+    private var felLookupKey: String? {
+        guard let meta = model.meta, meta.type == .movie else { return nil }
+        return meta.id + "|" + (meta.imdbId ?? "")
+    }
     /// The long-press overlay on an episode. Held here rather than on the router because it is
     /// only reachable from this screen and dies with it.
     @State private var episodeOptions: EpisodeOptionsRequest?
@@ -57,6 +63,13 @@ struct MetaDetailsView: View {
             shuffle.beginVisit(contentId: request.id)
             await model.load(request: request, addonStore: addons,
                              settings: settings, library: library, mediaServers: mediaServers)
+        }
+        .task(id: felLookupKey) {
+            hasFELEdition = false
+            guard let meta = model.meta, meta.type == .movie else { return }
+            let known = await FELDatabase.shared.hasKnownEdition(contentID: meta.id, imdbID: meta.imdbId)
+            guard !Task.isCancelled, felLookupKey == meta.id + "|" + (meta.imdbId ?? "") else { return }
+            hasFELEdition = known
         }
         .onChange(of: model.meta?.id, initial: true) { _, _ in
             seedSeason()
@@ -249,6 +262,10 @@ struct MetaDetailsView: View {
             }
             if let age = meta.ageRating?.nilIfBlank {
                 NuvioBadge(text: age)
+            }
+            if meta.type == .movie, hasFELEdition {
+                NuvioBadge(text: "FEL disc edition", tint: colors.secondary, filled: true)
+                    .accessibilityLabel("Known FEL disc edition. Individual sources must still be verified.")
             }
         }
     }

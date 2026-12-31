@@ -166,6 +166,15 @@ struct DiscoverBrowser: View {
     @Environment(Router.self) private var router
 
     @State private var model = DiscoverViewModel()
+    @State private var felList: FELDatabaseList?
+    @State private var felMovies: [FELDatabaseMovie] = []
+    @State private var felLoading = false
+    @State private var felError: String?
+    @State private var felLimit = 60
+    @State private var felRefresh = UUID()
+    @State private var felRetryRequested = false
+
+    private var felTaskID: String { (felList?.rawValue ?? "") + "|" + felRefresh.uuidString }
 
     private var columns: [GridItem] { metrics.gridColumns() }
 
@@ -192,13 +201,19 @@ struct DiscoverBrowser: View {
     @ViewBuilder private var posterScopedContent: some View {
         VStack(alignment: .leading, spacing: NuvioTheme.spacing.xl) {
             typeChips
-            catalogChips
-            genreChips
-            grid
+            if felList != nil {
+                felCatalogChips
+                felGrid
+            } else {
+                catalogChips
+                genreChips
+                grid
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onAppear { model.ensureSelection(addons) }
         .onChange(of: model.selectedType) { _, _ in model.ensureSelection(addons) }
+        .task(id: felTaskID) { await loadFELMovies() }
         .onChange(of: settings.catalogPresentation, initial: true) { _, presentation in
             model.presentation = presentation
         }
@@ -209,10 +224,90 @@ struct DiscoverBrowser: View {
             ForEach(model.availableTypes(addons), id: \.self) { type in
                 NuvioChip(
                     label: type.displayName,
-                    isSelected: model.selectedType == type,
-                    action: { model.selectedType = type }
+                    isSelected: felList == nil && model.selectedType == type,
+                    action: {
+                        felList = nil
+                        model.selectedType = type
+                        model.ensureSelection(addons)
+                    }
                 )
             }
+            NuvioChip(label: "FEL Database", isSelected: felList != nil) {
+                if felList == nil { felList = .latest }
+            }
+        }
+    }
+
+    private var felCatalogChips: some View {
+        ChipRow(title: "FEL disc editions", centerContent: true) {
+            ForEach(FELDatabaseList.browseLists, id: \.self) { list in
+                NuvioChip(label: list.label, isSelected: felList == list) {
+                    if felList != list { felList = list }
+                }
+            }
+        }
+    }
+
+    private func loadFELMovies() async {
+        guard let list = felList else { return }
+        felLoading = true
+        felMovies = []
+        felError = nil
+        felLimit = 60
+        do {
+            let refresh = felRetryRequested
+            felRetryRequested = false
+            let movies = try await FELDatabase.shared.movies(list, forceRefresh: refresh)
+            guard !Task.isCancelled, felList == list else { return }
+            felMovies = movies
+            felLoading = false
+        } catch {
+            guard !Task.isCancelled, felList == list else { return }
+            felLoading = false
+            felError = "The community FEL database is temporarily unavailable."
+        }
+    }
+
+    @ViewBuilder private var felGrid: some View {
+        Text("Community-reported UHD disc editions · Appz4Fun / delosdinh. Actual files still require FEL verification.")
+            .nuvioText(NuvioTextStyles.metadata)
+            .foregroundStyle(colors.textSecondary)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.horizontal, NuvioTheme.components.row.horizontalPadding)
+        if felLoading {
+            PosterSkeletonRow(showsTitle: false)
+        } else if let felError {
+            EmptyStateView(systemImage: "exclamationmark.circle", title: "FEL database unavailable", message: felError)
+                .frame(height: dp(200))
+            HStack {
+                Spacer()
+                NuvioChip(label: "Retry", isSelected: false) {
+                    felRetryRequested = true
+                    felRefresh = UUID()
+                }
+                Spacer()
+            }
+        } else if felMovies.isEmpty {
+            EmptyStateView(systemImage: "film", title: "No editions listed",
+                           message: felList == .upcoming ? "No upcoming FEL discs are listed right now." : "The FEL list is empty.")
+                .frame(height: dp(300))
+        } else {
+            HStack(spacing: 0) {
+                Spacer(minLength: 0)
+                LazyVGrid(columns: columns, alignment: .leading, spacing: NuvioTheme.spacing.xl) {
+                    ForEach(Array(felMovies.prefix(felLimit).enumerated()), id: \.element.id) { index, movie in
+                        let item = MetaPreview(id: movie.id, type: .movie, rawType: "movie",
+                            name: movie.title, poster: movie.poster,
+                            releaseInfo: movie.releaseYear.map { String($0) }, imdbId: movie.imdbID)
+                        ContentCard(item: item, allowsBackdropExpand: false, onFocus: { _ in
+                            if index >= felLimit - 14 { felLimit = min(felMovies.count, felLimit + 60) }
+                        }, action: { router.openDetail(item) })
+                    }
+                }
+                .frame(width: gridContentWidth, alignment: .leading)
+                Spacer(minLength: 0)
+            }
+            .frame(width: NuvioTheme.layout.screenWidth, alignment: .center)
         }
     }
 

@@ -36,14 +36,14 @@ jobs:
           xcodebuild -version
           xcodebuild -showsdks | grep -i tvos || true
 
-      - name: Test stream audio and FEL metadata verification (native Swift)
+      - name: Test stream metadata and FEL database (native Swift)
         timeout-minutes: 4
         run: |
           set -euo pipefail
           package="$RUNNER_TEMP/nuvio-audio-tests"
           mkdir -p "$package/Sources/Nuvio" "$package/Tests/NuvioTests"
-          cp Sources/Data/StreamAudioProbe.swift "$package/Sources/Nuvio/"
-          cp Tests/StreamAudioMetadataTests.swift "$package/Tests/NuvioTests/"
+          cp Sources/Data/StreamAudioProbe.swift Sources/Data/FELDatabase.swift "$package/Sources/Nuvio/"
+          cp Tests/StreamAudioMetadataTests.swift Tests/FELDatabaseTests.swift "$package/Tests/NuvioTests/"
           cat > "$package/Package.swift" <<'SWIFT'
           // swift-tools-version: 5.9
           import PackageDescription
@@ -121,22 +121,22 @@ jobs:
           cp -R "$APP_PATH" build/Payload/
 
           cd build
-          zip -qry NuvioTVOS-1.0.37-build42-FEL-priority-unsigned.ipa Payload
+          zip -qry NuvioTVOS-1.0.37-build43-FEL-database-unsigned.ipa Payload
 
-          test -f NuvioTVOS-1.0.37-build42-FEL-priority-unsigned.ipa
+          test -f NuvioTVOS-1.0.37-build43-FEL-database-unsigned.ipa
 
       - name: Deliver and verify IPA in an unpublished draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          ASSET="build/NuvioTVOS-1.0.37-build42-FEL-priority-unsigned.ipa"
-          TAG="nuvio-tvos-fel-build42-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          ASSET="build/NuvioTVOS-1.0.37-build43-FEL-database-unsigned.ipa"
+          TAG="nuvio-tvos-fel-build43-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           test -s "$ASSET"
           unzip -tq "$ASSET"
           gh release create "$TAG" "$ASSET" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft \
-            --title "Nuvio tvOS 1.0.37 build 42 - FEL priority" \
-            --notes "Personal unsigned build from the existing custom Nuvio tvOS branch. FEL stream metadata priority; no player changes."
+            --title "Nuvio tvOS 1.0.37 build 43 - FEL database" \
+            --notes "Personal unsigned build from the existing custom Nuvio tvOS branch. Native Discover FEL disc edition database and verified stream metadata priority; no player changes."
           export RELEASE_JSON
           RELEASE_JSON="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
             --jq ".[] | select(.tag_name == \"$TAG\" and .draft == true) | {url: .html_url, assets: [.assets[] | {name, size, state}]}")"
