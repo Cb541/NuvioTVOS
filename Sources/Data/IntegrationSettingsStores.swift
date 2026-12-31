@@ -574,8 +574,8 @@ final class SkipIntroSettingsStore: PreferenceStore {
 final class StreamBadgeSettingsStore: PreferenceStore {
     init() { super.init(namespace: "streambadge") }
 
-    /// Prioritise actual E-AC-3 tracks, not release-name guesses.
-    var prioritizeEAC3: Bool {
+    /// Prioritise verified MKV TrueHD, then E-AC-3. Retain the original preference key.
+    var prioritizePreferredAudio: Bool {
         get { bool("prioritize_eac3", default: true) }
         set { setBool("prioritize_eac3", newValue) }
     }

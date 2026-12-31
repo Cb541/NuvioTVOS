@@ -60,42 +60,51 @@ final class StreamsViewModel {
         return streams.contains { verifiedAudio[$0.stableKey] == nil && probeURL(for: $0) != nil }
     }
 
-    private func hasEAC3(_ stream: Stream) -> Bool {
-        verifiedAudio[stream.stableKey] == .confirmedEAC3
+    private func audioPriority(_ stream: Stream) -> Int {
+        verifiedAudio[stream.stableKey]?.priority ?? 0
     }
 
-    /// Stable partition: keep the user's existing quality ordering and provider grouping.
-    /// Positive audio checks are the only thing that can move a row or provider.
+    /// Stable tiers preserve the existing quality order and provider grouping.
+    /// TrueHD first, then E-AC-3, then the original ordering for every other row.
     func audioPrioritizedGroups(enabled: Bool) -> [AddonStreams] {
         guard enabled else { return groups }
         let ordered = groups.map { group -> AddonStreams in
             var output = group
-            output.streams = group.streams.filter(hasEAC3) + group.streams.filter { !hasEAC3($0) }
+            output.streams = [2, 1, 0].flatMap { priority in
+                group.streams.filter { audioPriority($0) == priority }
+            }
             return output
         }
-        return ordered.filter { $0.streams.contains(where: hasEAC3) }
-            + ordered.filter { !$0.streams.contains(where: hasEAC3) }
+        return [2, 1, 0].flatMap { priority in
+            ordered.filter { ($0.streams.map(audioPriority).max() ?? 0) == priority }
+        }
     }
 
     func badges(for stream: Stream, verifyingAudio: Bool) -> [StreamBadge] {
         let badges = ruleBadges[stream.stableKey] ?? []
         guard verifyingAudio else { return badges }
-        // The imported E-AC-3 rule only knows the filename. In verification mode it
-        // must not masquerade as the actual, checked track.
+        // Filename rules are not verification. Use checked container tracks instead.
         let others = badges.filter { badge in
             let name = badge.name.uppercased().filter { $0.isLetter || $0.isNumber }
-            return name != "EAC3" && name != "EAC3AUDIO"
+            return !["EAC3", "EAC3AUDIO", "TRUEHD", "DOLBYTRUEHD", "TRUEHDAUDIO"].contains(name)
         }
-        guard hasEAC3(stream) else { return others }
-        let badge = StreamBadge(name: "E-AC-3 ✓", tagColor: "#00000000",
-                                tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2")
-        return [badge] + others
+        guard let result = verifiedAudio[stream.stableKey] else { return others }
+        var verified: [StreamBadge] = []
+        if result.hasTrueHD {
+            verified.append(StreamBadge(name: "TrueHD ✓", tagColor: "#00000000",
+                                        tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+        }
+        if result.hasEAC3 {
+            verified.append(StreamBadge(name: "E-AC-3 ✓", tagColor: "#00000000",
+                                        tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+        }
+        return verified + others
     }
 
     /// A small batch with at most three concurrent range requests. The viewer can
     /// request another batch without automatically resolving additional torrents.
     func verifyReadyAudio(settings: AppSettings, limit: Int = 8, addonName: String? = nil) async {
-        guard settings.streamBadges.prioritizeEAC3, !isLoading, !isCheckingAudio, !Task.isCancelled, limit > 0 else { return }
+        guard settings.streamBadges.prioritizePreferredAudio, !isLoading, !isCheckingAudio, !Task.isCancelled, limit > 0 else { return }
         let generation = audioGeneration
         let eligible = groups.filter { addonName == nil || $0.addonName == addonName }
             .map { group in
@@ -123,7 +132,7 @@ final class StreamsViewModel {
         }
         for start in stride(from: 0, to: candidates.count, by: 3) {
             guard !Task.isCancelled, generation == audioGeneration,
-                  settings.streamBadges.prioritizeEAC3 else { return }
+                  settings.streamBadges.prioritizePreferredAudio else { return }
             let batch = candidates[start..<min(start + 3, candidates.count)]
             await withTaskGroup(of: (String, StreamAudioVerification).self) { group in
                 for candidate in batch {
@@ -642,7 +651,7 @@ struct StreamsView: View {
     @State private var handOff: HandOffRequest?
 
     private var displayedGroups: [AddonStreams] {
-        let groups = model.audioPrioritizedGroups(enabled: settings.streamBadges.prioritizeEAC3)
+        let groups = model.audioPrioritizedGroups(enabled: settings.streamBadges.prioritizePreferredAudio)
         guard let selectedAddon else { return groups }
         return groups.filter { $0.addonName == selectedAddon }
     }
@@ -695,11 +704,11 @@ struct StreamsView: View {
         // Playback preparation remains governed by the existing cached-only setting.
         // Probe any already available HTTP sources while preparation runs.
         async let prepared: Void = model.prepareInstantPlayback(settings: settings)
-        if settings.streamBadges.prioritizeEAC3 {
+        if settings.streamBadges.prioritizePreferredAudio {
             await model.verifyReadyAudio(settings: settings, limit: 8)
         }
         await prepared
-        if settings.streamBadges.prioritizeEAC3 {
+        if settings.streamBadges.prioritizePreferredAudio {
             await model.verifyReadyAudio(settings: settings, limit: 4)
         }
     }
@@ -887,13 +896,13 @@ struct StreamsView: View {
                 sourceFilter("All", isSelected: selectedAddon == nil) {
                     selectedAddon = nil
                 }
-                sourceFilter("E-AC-3 priority", isSelected: settings.streamBadges.prioritizeEAC3) {
-                    settings.streamBadges.prioritizeEAC3.toggle()
-                    if settings.streamBadges.prioritizeEAC3 && !model.isLoading {
+                sourceFilter("TrueHD / E-AC-3 priority", isSelected: settings.streamBadges.prioritizePreferredAudio) {
+                    settings.streamBadges.prioritizePreferredAudio.toggle()
+                    if settings.streamBadges.prioritizePreferredAudio && !model.isLoading {
                         Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
                     }
                 }
-                if settings.streamBadges.prioritizeEAC3 && !model.isLoading &&
+                if settings.streamBadges.prioritizePreferredAudio && !model.isLoading &&
                     (model.isCheckingAudio || model.hasUncheckedAudio(addonName: selectedAddon)) {
                     if model.isCheckingAudio {
                         Text("Checking audio…")
@@ -1171,7 +1180,7 @@ private struct StreamGroupSection: View {
                     StreamRow(
                         stream: stream,
                         attributes: model.attributes[stream.stableKey],
-                        ruleBadges: model.badges(for: stream, verifyingAudio: settings.streamBadges.prioritizeEAC3),
+                        ruleBadges: model.badges(for: stream, verifyingAudio: settings.streamBadges.prioritizePreferredAudio),
                         cache: model.cacheState(for: stream),
                         isResolving: model.resolvingKey == stream.stableKey,
                         action: { onSelect(stream) }
@@ -1412,10 +1421,12 @@ private struct StreamRow: View {
         // imported one wins, because the viewer asked for it by name.
         let claimed = Set(ruleBadges.map { $0.name.lowercased() })
         let confirmed = claimed.contains("e-ac-3 ✓")
+        let confirmedTrueHD = claimed.contains("truehd ✓")
         return badges.filter {
             let label = $0.text.lowercased()
             return !isDescribed($0.text) && !claimed.contains(label)
                 && !(confirmed && ["dd+", "ddp", "e-ac-3", "eac3", "dolby digital plus"].contains(label))
+                && !(confirmedTrueHD && ["truehd", "true hd", "dolby truehd"].contains(label))
         }
     }
 

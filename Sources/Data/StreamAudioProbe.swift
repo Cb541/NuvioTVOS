@@ -2,7 +2,11 @@ import Foundation
 
 /// A missing/unsupported range or an incomplete container is never proof of absence.
 enum StreamAudioVerification: Sendable, Equatable {
-    case confirmedEAC3, noEAC3, unknown
+    case confirmedTrueHD, confirmedTrueHDAndEAC3, confirmedEAC3, noPreferredAudio, unknown
+
+    var hasTrueHD: Bool { self == .confirmedTrueHD || self == .confirmedTrueHDAndEAC3 }
+    var hasEAC3: Bool { self == .confirmedEAC3 || self == .confirmedTrueHDAndEAC3 }
+    var priority: Int { hasTrueHD ? 2 : (hasEAC3 ? 1 : 0) }
 }
 
 /// Read only container headers. Never demux/decode media or trust filename strings.
@@ -41,6 +45,8 @@ enum StreamAudioMetadata {
         guard let end = tracks.end, end <= bytes.count else { return .unknown }
         var position = tracks.start
         var hasAudio = false
+        var trueHD = false
+        var eac3 = false
         while position < end {
             guard let track = element(bytes, &position, end),
                   let trackEnd = track.end, trackEnd <= end else { return .unknown }
@@ -66,12 +72,15 @@ enum StreamAudioMetadata {
                 if audio {
                     guard let codec, !codec.isEmpty else { return .unknown }
                     hasAudio = true
-                    if codec == "A_EAC3" { return .confirmedEAC3 }
+                    if codec == "A_TRUEHD" { trueHD = true }
+                    if codec == "A_EAC3" { eac3 = true }
                 }
             }
             position = trackEnd
         }
-        return hasAudio ? .noEAC3 : .unknown
+        if trueHD { return eac3 ? .confirmedTrueHDAndEAC3 : .confirmedTrueHD }
+        if eac3 { return .confirmedEAC3 }
+        return hasAudio ? .noPreferredAudio : .unknown
     }
 
     private static func tracksSeekPosition(_ bytes: [UInt8], _ seekHead: Element) -> Int? {
@@ -191,8 +200,9 @@ enum StreamAudioMetadata {
             let count = uint(bytes, stsd.start + 4, 4)
             var offset = stsd.start + 8
             guard count > 0, count <= UInt64((stsd.end - offset) / 8) else { incomplete = true; continue }
-            // ec-3 is the registered E-AC-3 sample entry. ac-3, TrueHD and Atmos
-            // advertised as text are not substitutes. Encrypted entries are unverified.
+            // ec-3 is the registered E-AC-3 sample entry. Spatial TrueHD
+            // currently requires MKV; MP4 TrueHD does not earn spatial priority.
+            // Encrypted entries are unverified.
             for _ in 0..<Int(count) {
                 guard let entry = box(bytes, offset, stsd.end), entry.end <= stsd.end else {
                     incomplete = true
@@ -203,7 +213,7 @@ enum StreamAudioMetadata {
                 offset = entry.end
             }
         }
-        return foundAudio && !incomplete ? .noEAC3 : .unknown
+        return foundAudio && !incomplete ? .noPreferredAudio : .unknown
     }
 
     /// Follow the Matroska SeekHead or skip a large MP4 mdat without reading video.

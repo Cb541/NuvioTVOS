@@ -39,20 +39,32 @@ final class StreamAudioMetadataTests: XCTestCase {
     func testMatroskaRequiresActualAudioTrack() {
         XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_EAC3"))).result, .confirmedEAC3)
         XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_AC3") + track("A_EAC3"))).result, .confirmedEAC3)
-        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_AC3") + track("A_TRUEHD"))).result, .noEAC3)
-        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_EAC3", type: 1) + track("A_AAC"))).result, .noEAC3)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_AC3") + track("A_TRUEHD"))).result, .confirmedTrueHD)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_EAC3", type: 1) + track("A_AAC"))).result, .noPreferredAudio)
         XCTAssertEqual(StreamAudioMetadata.inspect(Data("A_EAC3 DDP Atmos".utf8)).result, .unknown)
+    }
+
+    func testTrueHDAndEAC3Priority() {
+        let both = StreamAudioMetadata.inspect(mkv(track("A_EAC3") + track("A_TRUEHD"))).result
+        XCTAssertEqual(both, .confirmedTrueHDAndEAC3)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_TRUEHD") + track("A_EAC3"))).result, both)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mkv(track("A_TRUEHD", type: 1) + track("A_AAC"))).result, .noPreferredAudio)
+        XCTAssertEqual(StreamAudioMetadata.inspect(Data("A_TRUEHD Atmos".utf8)).result, .unknown)
+        XCTAssertTrue(both.hasTrueHD && both.hasEAC3)
+        XCTAssertGreaterThan(both.priority, StreamAudioVerification.confirmedEAC3.priority)
+        XCTAssertGreaterThan(StreamAudioVerification.confirmedEAC3.priority, StreamAudioVerification.unknown.priority)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("mlpa"))).result, .noPreferredAudio)
     }
 
     func testMP4RequiresAudioSampleEntry() {
         XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("ec-3"))).result, .confirmedEAC3)
         XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("ac-3") + mp4Track("ec-3"))).result, .confirmedEAC3)
-        XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("ac-3") + mp4Track("ec-3", handler: "vide"))).result, .noEAC3)
+        XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("ac-3") + mp4Track("ec-3", handler: "vide"))).result, .noPreferredAudio)
         XCTAssertEqual(StreamAudioMetadata.inspect(mp4(mp4Track("enca"))).result, .unknown)
     }
 
-    func testTruncatedHeadersNeverMeanNoEAC3() {
-        for fixture in [mkv(track("A_EAC3")), mp4(mp4Track("ec-3"))] {
+    func testTruncatedHeadersRemainUnverified() {
+        for fixture in [mkv(track("A_EAC3")), mkv(track("A_EAC3") + track("A_TRUEHD")), mp4(mp4Track("ec-3"))] {
             for count in 0..<fixture.count {
                 XCTAssertEqual(StreamAudioMetadata.inspect(Data(fixture.prefix(count))).result, .unknown)
             }
