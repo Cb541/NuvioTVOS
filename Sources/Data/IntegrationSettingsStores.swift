@@ -580,6 +580,13 @@ final class StreamBadgeSettingsStore: PreferenceStore {
         set { setBool("prioritize_eac3", newValue) }
     }
 
+    /// Independently prefer RPU-verified Dolby Vision FEL sources. Keeping
+    /// this separate preserves the existing audio preference and its key.
+    var prioritizeFEL: Bool {
+        get { bool("prioritize_dolby_vision_fel", default: true) }
+        set { setBool("prioritize_dolby_vision_fel", newValue) }
+    }
+
     var placement: StreamBadgePlacement {
         get { option("stream_badge_placement", default: .inline) }
         set { setOption("stream_badge_placement", newValue) }

@@ -95,4 +95,80 @@ final class StreamAudioMetadataTests: XCTestCase {
         let movie = box("moov", mp4Track("ec-3"))
         XCTAssertEqual(StreamAudioMetadata.inspect(movie, allowContinuation: false).result, .confirmedEAC3)
     }
+
+    func testFELHintsAreNotVerification() {
+        XCTAssertEqual(StreamFELHint.inspect("2160p REMUX Dolby Vision Profile 7 FEL"), .listed)
+        XCTAssertEqual(StreamFELHint.inspect("2160p REMUX Dolby Vision Profile 7"), .possible)
+        XCTAssertEqual(StreamFELHint.inspect("DV P7 MEL/FEL"), .possible)
+        XCTAssertEqual(StreamFELHint.inspect("DV P7 no FEL"), .possible)
+        XCTAssertEqual(StreamFELHint.inspect("DV P7 FEL stripped"), .possible)
+        XCTAssertEqual(StreamFELHint.inspect("Fellowship 1080p AVC"), .none)
+        XCTAssertEqual(StreamFELVerification.unknown.priority(hint: .possible), 0)
+        XCTAssertEqual(StreamFELVerification.unknown.priority(hint: .listed), 1)
+        XCTAssertEqual(StreamFELVerification.mel.priority(hint: .listed), 0)
+        XCTAssertEqual(StreamFELVerification.otherProfile.priority(hint: .listed), 0)
+    }
+
+    func testFELPriorityPreservesAudioTieBreaker() {
+        func rank(_ video: StreamFELVerification, _ hint: StreamFELHint,
+                  _ audio: StreamAudioVerification, preferFEL: Bool = true, preferAudio: Bool = true) -> Int {
+            StreamMediaPriority.rank(fel: video, hint: hint, audio: audio,
+                preferFEL: preferFEL, preferAudio: preferAudio)
+        }
+        XCTAssertGreaterThan(rank(.fel, .none, .unknown), rank(.unknown, .listed, .confirmedTrueHD))
+        XCTAssertGreaterThan(rank(.fel, .listed, .confirmedTrueHD), rank(.fel, .listed, .confirmedEAC3))
+        XCTAssertGreaterThan(rank(.unknown, .listed, .unknown), rank(.mel, .listed, .confirmedTrueHD))
+        XCTAssertEqual(rank(.unknown, .possible, .confirmedTrueHD), rank(.mel, .listed, .confirmedTrueHD))
+        XCTAssertEqual(rank(.fel, .listed, .confirmedEAC3, preferFEL: false), 1)
+        XCTAssertEqual(rank(.fel, .listed, .confirmedTrueHD, preferAudio: false), 6)
+    }
+
+    // Fake NALs exercise the container/length bounds, not libdovi's CRC or
+    // RPU implementation. Only the injected classifier may confirm a frame.
+    private func rpuCandidate() -> Data {
+        Data([0, 0, 0, 30, 0x7C, 0x01, 0x19, 0x08, 0x09] + Array(repeating: UInt8(0x80), count: 25))
+    }
+
+    func testRPUProbeRequiresCompleteNALWithinCluster() {
+        let packet = rpuCandidate()
+        // Wrapped UNSPEC63 contains an embedded HEVC VCL picture NAL.
+        let el = Data([0, 0, 0, 6, 0x7E, 0x01, 0x26, 0x01, 0xAA, 0xBB])
+        let blockHeader = Data([0x81, 0, 0, 0x80])
+        let block = ebml([0xA3], blockHeader + el + packet)
+        let cluster = ebml([0x1F, 0x43, 0xB6, 0x75], block)
+        let prefix = ebml([0x1A, 0x45, 0xDF, 0xA3], Data()) + Data([0x18, 0x53, 0x80, 0x67, 0xFF])
+        let file = prefix + cluster
+        let plan = StreamAudioMetadata.felPlan(file)
+        XCTAssertEqual(plan.offset, prefix.count)
+        XCTAssertTrue(plan.isMatroska)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(file, plan: plan) { nalu in
+            XCTAssertEqual(nalu, Data(packet.dropFirst(4)))
+            return .fel
+        }, .fel)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(file, plan: plan) { _ in .mel }, .mel)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(file, plan: plan) { _ in .unknown }, .unknown)
+        let noEL = prefix + ebml([0x1F, 0x43, 0xB6, 0x75], ebml([0xA3], blockHeader + packet))
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(noEL,
+            plan: StreamAudioMetadata.felPlan(noEL)) { _ in .fel }, .felMetadata)
+        let truncated = Data(file.dropLast())
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(truncated,
+            plan: StreamAudioMetadata.felPlan(truncated)) { _ in .fel }, .unknown)
+        let attachment = prefix + ebml([0x19, 0x41, 0xA4, 0x69], packet)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(attachment,
+            plan: StreamAudioMetadata.felPlan(attachment)) { _ in .fel }, .unknown)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(cluster,
+            plan: StreamAudioMetadata.felPlan(cluster, continuation: true)) { _ in .fel }, .fel)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(file, plan: plan), .unknown)
+    }
+
+    func testProfile7ConfigIsOnlyAProbeHint() {
+        let config = ebml([0x41, 0xE7], Data("dvcC".utf8)) +
+            ebml([0x41, 0xED], Data([1, 0, 14, 0x07]))
+        let hevcTrack = ebml([0xAE], ebml([0x83], Data([1])) +
+            ebml([0x86], Data("V_MPEGH/ISO/HEVC".utf8)) + ebml([0x41, 0xE4], config))
+        let file = mkv(hevcTrack)
+        let plan = StreamAudioMetadata.felPlan(file)
+        XCTAssertTrue(plan.profile7)
+        XCTAssertEqual(StreamAudioMetadata.inspectFEL(file, plan: plan) { _ in .fel }, .unknown)
+    }
 }

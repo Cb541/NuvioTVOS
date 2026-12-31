@@ -1,4 +1,7 @@
 import Foundation
+#if os(tvOS)
+import Libdovi
+#endif
 
 /// A missing/unsupported range or an incomplete container is never proof of absence.
 enum StreamAudioVerification: Sendable, Equatable {
@@ -7,6 +10,139 @@ enum StreamAudioVerification: Sendable, Equatable {
     var hasTrueHD: Bool { self == .confirmedTrueHD || self == .confirmedTrueHDAndEAC3 }
     var hasEAC3: Bool { self == .confirmedEAC3 || self == .confirmedTrueHDAndEAC3 }
     var priority: Int { hasTrueHD ? 2 : (hasEAC3 ? 1 : 0) }
+}
+
+/// Explicit names are a hint, never verified metadata. Generic P7/DV labels
+/// are probe candidates but receive no FEL priority.
+enum StreamFELHint: Int, Sendable {
+    case none, possible, listed
+
+    static func inspect(_ text: String) -> Self {
+        func matches(_ pattern: String) -> Bool {
+            text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        let dolby = matches(#"\b(?:dv|dovi|dolby[ ._-]*vision|p[ ._-]*7|profile[ ._-]*7|remux)\b"#)
+        let fel = matches(#"\b(?:fel|full[ ._-]*enhancement[ ._-]*layer)\b"#)
+        let mel = matches(#"\bmel\b"#)
+        let negative = matches(#"\b(?:no|non|without)[ ._-]*fel\b|\bfel[ ._-]*(?:removed|stripped|disabled|not)\b"#)
+        if fel && !mel && !negative && (dolby || text.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() == "FEL") {
+            return .listed
+        }
+        return dolby || fel || mel ? .possible : .none
+    }
+}
+
+enum StreamFELVerification: Sendable, Equatable {
+    case unknown, fel, felMetadata, mel, otherProfile
+
+    var isConclusive: Bool { self != .unknown && self != .felMetadata }
+    func priority(hint: StreamFELHint) -> Int {
+        switch self {
+        case .fel: return 2
+        case .felMetadata: return 1
+        case .unknown: return hint == .listed ? 1 : 0
+        case .mel, .otherProfile: return 0
+        }
+    }
+}
+
+struct StreamMediaVerification: Sendable, Equatable {
+    var audio: StreamAudioVerification = .unknown
+    var fel: StreamFELVerification = .unknown
+}
+
+/// Stable combined tiers; checked FEL wins, audio remains the tie-breaker.
+enum StreamMediaPriority {
+    static func rank(fel: StreamFELVerification, hint: StreamFELHint,
+                     audio: StreamAudioVerification, preferFEL: Bool, preferAudio: Bool) -> Int {
+        (preferFEL ? fel.priority(hint: hint) * 3 : 0) + (preferAudio ? audio.priority : 0)
+    }
+}
+
+/// A bounded scan of actual HEVC UNSPEC62 NALs inside a Matroska Cluster.
+/// The existing libdovi validates the complete, CRC-protected RPU and reads
+/// its NLQ enhancement type. A Profile 7 header alone is NOT proof of FEL.
+enum StreamFELMetadata {
+    static func classifyRPU(_ nalu: Data) -> StreamFELVerification {
+        #if os(tvOS)
+        return nalu.withUnsafeBytes { raw in
+            guard let bytes = raw.bindMemory(to: UInt8.self).baseAddress,
+                  let rpu = dovi_parse_unspec62_nalu(bytes, raw.count) else { return .unknown }
+            defer { dovi_rpu_free(rpu) }
+            guard let header = dovi_rpu_get_header(rpu) else { return .unknown }
+            defer { dovi_rpu_free_header(header) }
+            guard header.pointee.guessed_profile != 0 else { return .unknown }
+            guard header.pointee.guessed_profile == 7 else { return .otherProfile }
+            guard let type = header.pointee.el_type else { return .unknown }
+            switch String(cString: type) {
+            case "FEL": return .fel
+            case "MEL": return .mel
+            default: return .unknown
+            }
+        }
+        #else
+        // Native Swift package tests inject a classifier. The tvOS target
+        // imports and links the pinned Libdovi framework unconditionally.
+        return .unknown
+        #endif
+    }
+
+    struct Evidence {
+        var result: StreamFELVerification = .unknown
+        var hasEnhancementPicture = false
+
+        mutating func merge(_ next: Evidence) {
+            hasEnhancementPicture = hasEnhancementPicture || next.hasEnhancementPicture
+            if next.result == .fel || (next.result == .mel && result != .fel) ||
+                (next.result == .otherProfile && result == .unknown) {
+                result = next.result
+            }
+        }
+
+        var verification: StreamFELVerification {
+            result == .fel && !hasEnhancementPicture ? .felMetadata : result
+        }
+    }
+
+    // Walk actual length-prefixed NAL units inside an unlaced Matroska video
+    // block. Require an embedded EL VCL NAL as well as a validated FEL RPU.
+    // An RPU preserved after stripping the EL is not a verified FEL stream.
+    static func inspectAccessUnit(_ bytes: [UInt8], start: Int, end: Int,
+        classify: (Data) -> StreamFELVerification) -> Evidence {
+        guard start >= 0, end <= bytes.count, start < end else { return Evidence() }
+        var best = Evidence()
+        for width in [4, 2, 1] {
+            var evidence = Evidence()
+            var position = start
+            var attempts = 0
+            while end - position >= width {
+                let length = bytes[position..<(position + width)].reduce(UInt64(0)) { ($0 << 8) | UInt64($1) }
+                position += width
+                guard length >= 2, length <= UInt64(end - position) else { break }
+                let next = position + Int(length)
+                if bytes[position] == 0x7C, bytes[position + 1] == 0x01,
+                   length >= 25, length <= 65_536,
+                   bytes[position + 2] == 0x19, bytes[position + 3] == 0x08, bytes[position + 4] == 0x09 {
+                    evidence.merge(Evidence(result: classify(Data(bytes[position..<next]))))
+                    attempts += 1
+                    if attempts >= 16 { break }
+                } else if bytes[position] == 0x7E, bytes[position + 1] == 0x01, length > 4 {
+                    let embeddedType = (bytes[position + 2] >> 1) & 0x3F
+                    if bytes[position + 2] & 0x80 == 0 && embeddedType <= 31 &&
+                        bytes[position + 3] & 0x07 != 0 {
+                        evidence.hasEnhancementPicture = true
+                    }
+                }
+                position = next
+            }
+            // Don't combine EL evidence from a guessed framing with metadata
+            // from a different framing. The 4-byte layout is usual for MKV.
+            if evidence.result != .unknown { return evidence }
+            if width == 4 { best = evidence }
+        }
+        return best
+    }
+
 }
 
 /// Read only container headers. Never demux/decode media or trust filename strings.
@@ -39,6 +175,153 @@ enum StreamAudioMetadata {
         if size == UInt64.max { return Element(id: id, start: offset, end: nil) }
         guard size <= UInt64(Int.max - offset) else { return nil }
         return Element(id: id, start: offset, end: offset + Int(size))
+    }
+
+    struct FELPlan {
+        let offset: Int?
+        let cluster: ElementRange?
+        let profile7: Bool
+        let isMatroska: Bool
+    }
+
+    struct ElementRange {
+        let start: Int
+        let end: Int
+    }
+
+    /// Inspect track-level BlockAdditionMapping for a DV configuration (a
+    /// profile-7 hint only), and locate the first actual Segment Cluster.
+    private static func hasProfile7Mapping(_ bytes: [UInt8], _ tracks: Element) -> Bool {
+        guard let end = tracks.end, end <= bytes.count else { return false }
+        var pos = tracks.start
+        while pos < end {
+            guard let entry = element(bytes, &pos, end), let entryEnd = entry.end,
+                  entryEnd <= end else { return false }
+            if entry.id == 0xAE {
+                var child = entry.start
+                var hevc = false
+                var profile7 = false
+                while child < entryEnd {
+                    guard let field = element(bytes, &child, entryEnd), let fieldEnd = field.end,
+                          fieldEnd <= entryEnd else { break }
+                    if field.id == 0x86 {
+                        hevc = bytes[field.start..<fieldEnd].elementsEqual("V_MPEGH/ISO/HEVC".utf8)
+                    } else if field.id == 0x41E4 { // BlockAdditionMapping
+                        var item = field.start
+                        var isDV = false
+                        var configP7 = false
+                        while item < fieldEnd {
+                            guard let f = element(bytes, &item, fieldEnd), let fEnd = f.end,
+                                  fEnd <= fieldEnd else { break }
+                            if f.id == 0x41E7 { // BlockAddIDType
+                                let type = bytes[f.start..<fEnd]
+                                isDV = type.elementsEqual("dvcC".utf8) || type.elementsEqual("dvvC".utf8)
+                            } else if f.id == 0x41ED, fEnd - f.start >= 4 {
+                                configP7 = bytes[f.start + 2] >> 1 == 7 &&
+                                           bytes[f.start + 3] & 0x02 != 0
+                            }
+                            item = fEnd
+                        }
+                        profile7 = profile7 || (isDV && configP7)
+                    }
+                    child = fieldEnd
+                }
+                if hevc && profile7 { return true }
+            }
+            pos = entryEnd
+        }
+        return false
+    }
+
+    static func felPlan(_ data: Data, continuation: Bool = false) -> FELPlan {
+        let bytes = Array(data)
+        var position = 0
+        var limit = bytes.count
+        if !continuation {
+            guard let header = element(bytes, &position, limit), header.id == 0x1A45DFA3,
+                  let end = header.end, end <= limit else {
+                return FELPlan(offset: nil, cluster: nil, profile7: false, isMatroska: false)
+            }
+            position = end
+            guard let segment = element(bytes, &position, limit), segment.id == 0x18538067 else {
+                return FELPlan(offset: nil, cluster: nil, profile7: false, isMatroska: false)
+            }
+            limit = min(limit, segment.end ?? limit)
+        }
+        var profile7 = false
+        while position < limit {
+            let start = position
+            guard let entry = element(bytes, &position, limit) else { break }
+            if entry.id == 0x1F43B675 { // Cluster, may extend beyond this range
+                return FELPlan(offset: start, cluster: ElementRange(start: entry.start,
+                    end: min(limit, entry.end ?? limit)), profile7: profile7, isMatroska: true)
+            }
+            if entry.id == 0x1654AE6B {
+                profile7 = profile7 || hasProfile7Mapping(bytes, entry)
+            }
+            guard let end = entry.end else { break }
+            if end >= limit {
+                // Skip a declared large attachment/metadata element without
+                // downloading it. The next read still has to locate a Cluster.
+                return FELPlan(offset: end, cluster: nil, profile7: profile7, isMatroska: true)
+            }
+            position = end
+        }
+        return FELPlan(offset: nil, cluster: nil, profile7: profile7, isMatroska: true)
+    }
+
+    static func inspectFEL(_ data: Data, plan: FELPlan,
+                           classify: (Data) -> StreamFELVerification = StreamFELMetadata.classifyRPU) -> StreamFELVerification {
+        guard let cluster = plan.cluster, cluster.start < cluster.end,
+              cluster.end <= data.count else { return .unknown }
+        let bytes = Array(data)
+        var tracks: [UInt64: StreamFELMetadata.Evidence] = [:]
+        var position = cluster.start
+        var blocks = 0
+
+        func inspectBlock(_ block: Element, limit: Int) {
+            var payload = block.start
+            let end = min(block.end ?? limit, limit)
+            guard let track = vint(bytes, &payload, end, identifier: false), track > 0,
+                  track != UInt64.max, end - payload > 3 else { return }
+            // Skip signed relative timestamp, then read flags. HEVC pictures
+            // normally use unlaced blocks; other lacing remains unknown.
+            let flags = bytes[payload + 2]
+            guard flags & 0x06 == 0 else { return }
+            payload += 3
+            let evidence = StreamFELMetadata.inspectAccessUnit(bytes, start: payload, end: end, classify: classify)
+            if evidence.result != .unknown || evidence.hasEnhancementPicture {
+                tracks[track, default: StreamFELMetadata.Evidence()].merge(evidence)
+            }
+        }
+
+        while position < cluster.end, blocks < 512 {
+            guard let item = element(bytes, &position, cluster.end) else { break }
+            let end = min(item.end ?? cluster.end, cluster.end)
+            if item.id == 0xA3 { // SimpleBlock
+                inspectBlock(item, limit: end)
+                blocks += 1
+            } else if item.id == 0xA0 { // BlockGroup
+                var child = item.start
+                while child < end {
+                    guard let block = element(bytes, &child, end) else { break }
+                    if block.id == 0xA1 {
+                        inspectBlock(block, limit: min(block.end ?? end, end))
+                        blocks += 1
+                        break
+                    }
+                    guard let next = block.end, next <= end else { break }
+                    child = next
+                }
+            }
+            if tracks.values.contains(where: { $0.verification == .fel }) { return .fel }
+            guard let next = item.end, next <= cluster.end else { break }
+            position = next
+        }
+        if tracks.values.contains(where: { $0.verification == .felMetadata }) { return .felMetadata }
+        if tracks.values.contains(where: { $0.verification == .mel }) { return .mel }
+        if tracks.values.contains(where: { $0.verification == .otherProfile }) { return .otherProfile }
+        return .unknown
     }
 
     private static func matroskaTracks(_ bytes: [UInt8], _ tracks: Element) -> StreamAudioVerification {
@@ -245,42 +528,73 @@ enum StreamAudioMetadata {
     }
 }
 
-/// Small, short-lived byte ranges only. No torrent resolve, no whole-file fallback,
+/// Small, short-lived header and FEL sample ranges only. No torrent resolve, no whole-file fallback,
 /// no credentials or signed URLs written to storage.
 actor StreamAudioProbe {
     static let shared = StreamAudioProbe()
     private let byteLimit = 512 * 1024
+    private let felByteLimit = 4 * 1024 * 1024
+    private struct CacheKey: Hashable {
+        let url: URL
+        let checkFEL: Bool
+        let likelyDV: Bool
+    }
     private struct Cached {
-        let result: StreamAudioVerification
+        let result: StreamMediaVerification
         let expires: Date
     }
-    private var cache: [URL: Cached] = [:]
+    private var cache: [CacheKey: Cached] = [:]
 
     func verify(_ url: URL) async -> StreamAudioVerification {
-        if let hit = cache[url], hit.expires > Date() { return hit.result }
-        let result = await Self.probe(url, limit: byteLimit)
-        guard !Task.isCancelled else { return .unknown }
+        await verifyMedia(url, checkFEL: false, likelyDV: false).audio
+    }
+
+    func verifyMedia(_ url: URL, checkFEL: Bool, likelyDV: Bool) async -> StreamMediaVerification {
+        let key = CacheKey(url: url, checkFEL: checkFEL, likelyDV: likelyDV)
+        if let hit = cache[key], hit.expires > Date() { return hit.result }
+        let result = await Self.probe(url, limit: byteLimit, felLimit: felByteLimit,
+                                      checkFEL: checkFEL, likelyDV: likelyDV)
+        guard !Task.isCancelled else { return StreamMediaVerification() }
         if cache.count >= 256 { cache.removeAll(keepingCapacity: true) }
-        cache[url] = Cached(result: result, expires: Date().addingTimeInterval(result == .unknown ? 45 : 3600))
+        let verified = result.audio != .unknown && (!checkFEL || result.fel.isConclusive)
+        cache[key] = Cached(result: result, expires: Date().addingTimeInterval(verified ? 3600 : 45))
         return result
     }
 
-    private static func probe(_ url: URL, limit: Int) async -> StreamAudioVerification {
+    private static func probe(_ url: URL, limit: Int, felLimit: Int,
+                              checkFEL: Bool, likelyDV: Bool) async -> StreamMediaVerification {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-              let first = await read(url, start: 0, limit: limit) else { return .unknown }
+              let first = await read(url, start: 0, limit: limit) else { return StreamMediaVerification() }
         let check = StreamAudioMetadata.inspect(first.data)
-        if check.result != .unknown { return check.result }
-        guard let next = check.nextOffset, next < first.total, !Task.isCancelled,
-              let second = await read(url, start: next, limit: limit),
-              second.total == first.total else { return .unknown }
-        return StreamAudioMetadata.inspect(second.data, allowContinuation: false).result
+        var audio = check.result
+        if audio == .unknown, let next = check.nextOffset, next < first.total,
+           !Task.isCancelled, let second = await read(url, start: next, limit: limit),
+           second.total == first.total {
+            audio = StreamAudioMetadata.inspect(second.data, allowContinuation: false).result
+        }
+        guard checkFEL, !Task.isCancelled else { return StreamMediaVerification(audio: audio) }
+        let plan = StreamAudioMetadata.felPlan(first.data)
+        guard plan.isMatroska else { return StreamMediaVerification(audio: audio) }
+        var result = StreamAudioMetadata.inspectFEL(first.data, plan: plan)
+        // Most sources cost only the same 512 KiB header read as before.
+        // An explicit DV/P7/REMUX hint or real P7 config may justify one
+        // additional range near the first video cluster, capped at 4 MiB.
+        if result == .unknown || result == .felMetadata, likelyDV || plan.profile7 || result == .felMetadata,
+           let offset = plan.offset, offset < first.total, !Task.isCancelled,
+           let sample = await read(url, start: offset, limit: felLimit),
+           sample.total == first.total {
+            let samplePlan = StreamAudioMetadata.felPlan(sample.data, continuation: true)
+            let sampled = StreamAudioMetadata.inspectFEL(sample.data, plan: samplePlan)
+            if sampled != .unknown { result = sampled }
+        }
+        return StreamMediaVerification(audio: audio, fel: result)
     }
 
     private static func read(_ url: URL, start: Int, limit: Int) async -> (data: Data, total: Int)? {
         guard !Task.isCancelled, start >= 0, start <= Int.max - limit else { return nil }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 4
-        config.timeoutIntervalForResource = 6
+        config.timeoutIntervalForRequest = limit > 512 * 1024 ? 6 : 4
+        config.timeoutIntervalForResource = limit > 512 * 1024 ? 12 : 6
         config.httpCookieStorage = nil
         config.urlCredentialStorage = nil
         config.urlCache = nil

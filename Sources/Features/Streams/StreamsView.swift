@@ -7,7 +7,14 @@ import Observation
 @Observable
 @MainActor
 final class StreamsViewModel {
-    private(set) var groups: [AddonStreams] = []
+    private(set) var groups: [AddonStreams] = [] {
+        didSet {
+            felHints = Dictionary(groups.flatMap(\.streams).map {
+                ($0.stableKey, Self.makeFELHint($0))
+            }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+    private var felHints: [String: StreamFELHint] = [:]
     private(set) var isLoading = true
     private(set) var failedAddons: [String] = []
     private(set) var cacheStates: [String: DebridCacheResult] = [:]
@@ -37,6 +44,7 @@ final class StreamsViewModel {
     private(set) var preparedURLs: [String: String] = [:]
 
     private(set) var verifiedAudio: [String: StreamAudioVerification] = [:]
+    private(set) var verifiedFEL: [String: StreamFELVerification] = [:]
     private(set) var isCheckingAudio = false
     private var audioGeneration = UUID()
 
@@ -53,74 +61,126 @@ final class StreamsViewModel {
         return url
     }
 
-    func hasUncheckedAudio(addonName: String?) -> Bool {
+    private func felHint(_ stream: Stream) -> StreamFELHint {
+        felHints[stream.stableKey] ?? Self.makeFELHint(stream)
+    }
+
+    private static func makeFELHint(_ stream: Stream) -> StreamFELHint {
+        StreamFELHint.inspect([stream.behaviorHints?.filename, stream.name, stream.title,
+                               stream.description, stream.quality]
+            .compactMap { $0 }.joined(separator: " "))
+    }
+
+    private func needsMediaCheck(_ stream: Stream, audio: Bool, fel: Bool) -> Bool {
+        (audio && verifiedAudio[stream.stableKey] == nil) ||
+        (fel && verifiedFEL[stream.stableKey] == nil)
+    }
+
+    func hasUncheckedMedia(addonName: String?, audio: Bool, fel: Bool) -> Bool {
         let streams = addonName.map { name in
             groups.filter { $0.addonName == name }.flatMap(\.streams)
         } ?? orderedStreams
-        return streams.contains { verifiedAudio[$0.stableKey] == nil && probeURL(for: $0) != nil }
+        return streams.contains {
+            needsMediaCheck($0, audio: audio, fel: fel) && probeURL(for: $0) != nil
+        }
     }
 
-    private func audioPriority(_ stream: Stream) -> Int {
-        verifiedAudio[stream.stableKey]?.priority ?? 0
+    private func mediaPriority(_ stream: Stream, audio: Bool, fel: Bool) -> Int {
+        StreamMediaPriority.rank(fel: verifiedFEL[stream.stableKey] ?? .unknown,
+            hint: felHint(stream), audio: verifiedAudio[stream.stableKey] ?? .unknown,
+            preferFEL: fel, preferAudio: audio)
     }
 
-    /// Stable tiers preserve the existing quality order and provider grouping.
-    /// TrueHD first, then E-AC-3, then the original ordering for every other row.
-    func audioPrioritizedGroups(enabled: Bool) -> [AddonStreams] {
-        guard enabled else { return groups }
+    /// Verified FEL first, explicitly listed FEL next, audio priority within
+    /// each tier. Profile 7 alone is not a FEL claim. Stable provider and
+    /// existing quality ordering remain intact within equal tiers.
+    func mediaPrioritizedGroups(audio: Bool, fel: Bool) -> [AddonStreams] {
+        guard audio || fel else { return groups }
+        let tiers = Array((0...8).reversed())
         let ordered = groups.map { group -> AddonStreams in
             var output = group
-            output.streams = [2, 1, 0].flatMap { priority in
-                group.streams.filter { audioPriority($0) == priority }
+            let ranked = group.streams.map { (stream: $0, rank: mediaPriority($0, audio: audio, fel: fel)) }
+            output.streams = tiers.flatMap { priority in
+                ranked.filter { $0.rank == priority }.map { $0.stream }
             }
             return output
         }
-        return [2, 1, 0].flatMap { priority in
-            ordered.filter { ($0.streams.map(audioPriority).max() ?? 0) == priority }
+        let rankedGroups = ordered.map { group in
+            (group: group, rank: group.streams.map { mediaPriority($0, audio: audio, fel: fel) }.max() ?? 0)
+        }
+        return tiers.flatMap { priority in
+            rankedGroups.filter { $0.rank == priority }.map { $0.group }
         }
     }
 
-    func badges(for stream: Stream, verifyingAudio: Bool) -> [StreamBadge] {
+    func badges(for stream: Stream, verifyingAudio: Bool, verifyingFEL: Bool) -> [StreamBadge] {
         let badges = ruleBadges[stream.stableKey] ?? []
-        guard verifyingAudio else { return badges }
-        // Filename rules are not verification. Use checked container tracks instead.
+        // Never present a filename rule as a verified codec or enhancement type.
         let others = badges.filter { badge in
             let name = badge.name.uppercased().filter { $0.isLetter || $0.isNumber }
-            return !["EAC3", "EAC3AUDIO", "TRUEHD", "DOLBYTRUEHD", "TRUEHDAUDIO"].contains(name)
+            if verifyingAudio && ["EAC3", "EAC3AUDIO", "TRUEHD", "DOLBYTRUEHD", "TRUEHDAUDIO"].contains(name) { return false }
+            if verifyingFEL && ["FEL", "MEL", "DVFEL", "DVMEL", "DOLBYVISIONFEL", "DOLBYVISIONMEL", "FULLENHANCEMENTLAYER", "MINIMALENHANCEMENTLAYER"].contains(name) { return false }
+            return true
         }
-        guard let result = verifiedAudio[stream.stableKey] else { return others }
         var verified: [StreamBadge] = []
-        if result.hasTrueHD {
-            verified.append(StreamBadge(name: "TrueHD ✓", tagColor: "#00000000",
-                                        tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+        if verifyingFEL {
+            switch verifiedFEL[stream.stableKey] ?? .unknown {
+            case .fel:
+                verified.append(StreamBadge(name: "FEL ✓", tagColor: "#00000000",
+                    tagStyle: "filled", textColor: "#D7BAFF", borderColor: "#FFA78BFA"))
+            case .felMetadata:
+                verified.append(StreamBadge(name: "FEL RPU", tagColor: "#00000000",
+                    tagStyle: "filled", textColor: "#D7BAFF", borderColor: "#FF71618D"))
+            case .mel:
+                verified.append(StreamBadge(name: "MEL ✓", tagColor: "#00000000",
+                    tagStyle: "filled", textColor: "#B7B7C2", borderColor: "#FF71717A"))
+            case .unknown where felHint(stream) == .listed:
+                verified.append(StreamBadge(name: "FEL listed", tagColor: "#00000000",
+                    tagStyle: "filled", textColor: "#D7BAFF", borderColor: "#FF71618D"))
+            default: break
+            }
         }
-        if result.hasEAC3 {
-            verified.append(StreamBadge(name: "E-AC-3 ✓", tagColor: "#00000000",
-                                        tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+        if verifyingAudio, let result = verifiedAudio[stream.stableKey] {
+            if result.hasTrueHD {
+                verified.append(StreamBadge(name: "TrueHD ✓", tagColor: "#00000000",
+                                            tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+            }
+            if result.hasEAC3 {
+                verified.append(StreamBadge(name: "E-AC-3 ✓", tagColor: "#00000000",
+                                            tagStyle: "filled", textColor: "#A9C5F4", borderColor: "#FF5E83C2"))
+            }
         }
         return verified + others
     }
 
-    /// A small batch with at most three concurrent range requests. The viewer can
-    /// request another batch without automatically resolving additional torrents.
+    /// Reuse the same bounded HTTP range probe and provider-fair batches for
+    /// audio and FEL. A P7/explicit FEL candidate gets examined before a
+    /// generic source; no torrents are resolved just for this check.
     func verifyReadyAudio(settings: AppSettings, limit: Int = 8, addonName: String? = nil) async {
-        guard settings.streamBadges.prioritizePreferredAudio, !isLoading, !isCheckingAudio, !Task.isCancelled, limit > 0 else { return }
+        let audio = settings.streamBadges.prioritizePreferredAudio
+        let fel = settings.streamBadges.prioritizeFEL
+        guard (audio || fel), !isLoading, !isCheckingAudio, !Task.isCancelled, limit > 0 else { return }
         let generation = audioGeneration
+        typealias Candidate = (key: String, url: URL, hint: StreamFELHint, checkFEL: Bool)
         let eligible = groups.filter { addonName == nil || $0.addonName == addonName }
             .map { group in
-                group.streams.compactMap { stream -> (key: String, url: URL)? in
-                    guard verifiedAudio[stream.stableKey] == nil, let url = probeURL(for: stream) else { return nil }
-                    return (stream.stableKey, url)
+                group.streams.compactMap { stream -> Candidate? in
+                    guard needsMediaCheck(stream, audio: audio, fel: fel),
+                          let url = probeURL(for: stream) else { return nil }
+                    return (stream.stableKey, url, fel ? felHint(stream) : .none,
+                            fel && verifiedFEL[stream.stableKey] == nil)
                 }
             }
-        // Give every provider a chance instead of spending the whole initial budget
-        // on the alphabetically first addon.
-        var candidates: [(key: String, url: URL)] = []
+        var candidates: [Candidate] = []
         var seen = Set<String>()
-        for index in 0..<(eligible.map(\.count).max() ?? 0) {
-            for bucket in eligible where index < bucket.count {
-                let candidate = bucket[index]
-                if seen.insert(candidate.key).inserted { candidates.append(candidate) }
+        for hint in [StreamFELHint.listed, .possible, .none] {
+            let buckets = eligible.map { $0.filter { $0.hint == hint } }
+            for index in 0..<(buckets.map(\.count).max() ?? 0) {
+                for bucket in buckets where index < bucket.count {
+                    let candidate = bucket[index]
+                    if seen.insert(candidate.key).inserted { candidates.append(candidate) }
+                    if candidates.count == limit { break }
+                }
                 if candidates.count == limit { break }
             }
             if candidates.count == limit { break }
@@ -132,18 +192,25 @@ final class StreamsViewModel {
         }
         for start in stride(from: 0, to: candidates.count, by: 3) {
             guard !Task.isCancelled, generation == audioGeneration,
-                  settings.streamBadges.prioritizePreferredAudio else { return }
+                  settings.streamBadges.prioritizePreferredAudio || settings.streamBadges.prioritizeFEL else { return }
             let batch = candidates[start..<min(start + 3, candidates.count)]
-            await withTaskGroup(of: (String, StreamAudioVerification).self) { group in
+            await withTaskGroup(of: (String, StreamMediaVerification, Bool).self) { group in
                 for candidate in batch {
                     group.addTask {
-                        (candidate.key, await StreamAudioProbe.shared.verify(candidate.url))
+                        let result = await StreamAudioProbe.shared.verifyMedia(candidate.url,
+                            checkFEL: candidate.checkFEL, likelyDV: candidate.hint != .none)
+                        return (candidate.key, result, candidate.checkFEL)
                     }
                 }
                 var completed: [String: StreamAudioVerification] = [:]
-                for await (key, result) in group { completed[key] = result }
+                var videos: [String: StreamFELVerification] = [:]
+                for await (key, result, checkedVideo) in group {
+                    completed[key] = result.audio
+                    if checkedVideo { videos[key] = result.fel }
+                }
                 guard !Task.isCancelled, generation == audioGeneration else { return }
-                verifiedAudio.merge(completed) { _, new in new }
+                verifiedAudio.merge(completed) { old, new in new == .unknown ? old : new }
+                verifiedFEL.merge(videos) { old, new in new == .unknown ? old : new }
             }
         }
     }
@@ -267,6 +334,7 @@ final class StreamsViewModel {
         isLoading = true
         audioGeneration = UUID()
         verifiedAudio = [:]
+        verifiedFEL = [:]
         isCheckingAudio = false
         preparedURLs = [:]
         if !retainingResults {
@@ -544,7 +612,11 @@ final class StreamsViewModel {
               let credential = settings.debrid.activeResolver
         else { return }
 
-        let candidates = orderedStreams
+        let preparationOrder = settings.streamBadges.prioritizeFEL ?
+            [StreamFELHint.listed, .possible, .none].flatMap { hint in
+                orderedStreams.filter { felHint($0) == hint }
+            } : orderedStreams
+        let candidates = preparationOrder
             .filter { $0.streamURL() == nil && $0.isTorrent }
             .filter { cacheState(for: $0)?.state == .cached }
             .filter { preparedURLs[$0.stableKey] == nil }
@@ -651,7 +723,8 @@ struct StreamsView: View {
     @State private var handOff: HandOffRequest?
 
     private var displayedGroups: [AddonStreams] {
-        let groups = model.audioPrioritizedGroups(enabled: settings.streamBadges.prioritizePreferredAudio)
+        let groups = model.mediaPrioritizedGroups(audio: settings.streamBadges.prioritizePreferredAudio,
+            fel: settings.streamBadges.prioritizeFEL)
         guard let selectedAddon else { return groups }
         return groups.filter { $0.addonName == selectedAddon }
     }
@@ -704,11 +777,11 @@ struct StreamsView: View {
         // Playback preparation remains governed by the existing cached-only setting.
         // Probe any already available HTTP sources while preparation runs.
         async let prepared: Void = model.prepareInstantPlayback(settings: settings)
-        if settings.streamBadges.prioritizePreferredAudio {
+        if settings.streamBadges.prioritizePreferredAudio || settings.streamBadges.prioritizeFEL {
             await model.verifyReadyAudio(settings: settings, limit: 8)
         }
         await prepared
-        if settings.streamBadges.prioritizePreferredAudio {
+        if settings.streamBadges.prioritizePreferredAudio || settings.streamBadges.prioritizeFEL {
             await model.verifyReadyAudio(settings: settings, limit: 4)
         }
     }
@@ -896,21 +969,28 @@ struct StreamsView: View {
                 sourceFilter("All", isSelected: selectedAddon == nil) {
                     selectedAddon = nil
                 }
+                sourceFilter("FEL priority", isSelected: settings.streamBadges.prioritizeFEL) {
+                    settings.streamBadges.prioritizeFEL.toggle()
+                    if settings.streamBadges.prioritizeFEL && !model.isLoading {
+                        Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
+                    }
+                }
                 sourceFilter("TrueHD / E-AC-3 priority", isSelected: settings.streamBadges.prioritizePreferredAudio) {
                     settings.streamBadges.prioritizePreferredAudio.toggle()
                     if settings.streamBadges.prioritizePreferredAudio && !model.isLoading {
                         Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
                     }
                 }
-                if settings.streamBadges.prioritizePreferredAudio && !model.isLoading &&
-                    (model.isCheckingAudio || model.hasUncheckedAudio(addonName: selectedAddon)) {
+                if (settings.streamBadges.prioritizePreferredAudio || settings.streamBadges.prioritizeFEL) && !model.isLoading &&
+                    (model.isCheckingAudio || model.hasUncheckedMedia(addonName: selectedAddon,
+                        audio: settings.streamBadges.prioritizePreferredAudio, fel: settings.streamBadges.prioritizeFEL)) {
                     if model.isCheckingAudio {
-                        Text("Checking audio…")
+                        Text("Checking media…")
                             .nuvioText(NuvioTextStyles.metadata)
                             .foregroundStyle(colors.textSecondary)
                             .padding(.horizontal, NuvioTheme.spacing.sm)
                     } else {
-                        sourceFilter("Check more audio", isSelected: false) {
+                        sourceFilter("Check more media", isSelected: false) {
                             Task { await model.verifyReadyAudio(settings: settings, addonName: selectedAddon) }
                         }
                     }
@@ -1180,7 +1260,7 @@ private struct StreamGroupSection: View {
                     StreamRow(
                         stream: stream,
                         attributes: model.attributes[stream.stableKey],
-                        ruleBadges: model.badges(for: stream, verifyingAudio: settings.streamBadges.prioritizePreferredAudio),
+                        ruleBadges: model.badges(for: stream, verifyingAudio: settings.streamBadges.prioritizePreferredAudio, verifyingFEL: settings.streamBadges.prioritizeFEL),
                         cache: model.cacheState(for: stream),
                         isResolving: model.resolvingKey == stream.stableKey,
                         action: { onSelect(stream) }
